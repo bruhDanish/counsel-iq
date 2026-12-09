@@ -74,6 +74,7 @@ export default function StudentDirectoryView({
   const [formLeadStatus, setFormLeadStatus] = useState<LeadTemperature>('Warm');
   const [formLanguage, setFormLanguage] = useState('English');
   const [formNextFollowUp, setFormNextFollowUp] = useState('Tomorrow, 11:00 AM');
+  const [formDeadline, setFormDeadline] = useState('');
   const [formBrief, setFormBrief] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -132,6 +133,7 @@ export default function StudentDirectoryView({
     setFormLeadStatus('Warm');
     setFormLanguage('English');
     setFormNextFollowUp('Tomorrow, 11:00 AM');
+    setFormDeadline('');
     setFormBrief('');
     setFormError(null);
   };
@@ -165,6 +167,7 @@ export default function StudentDirectoryView({
         `${formCategory === 'lead' ? 'New enquiry' : 'Existing student'} interested in ${formCourse.trim()} at ${formCampus} campus.`,
       doNotPitch: [],
       nextFollowUp: formNextFollowUp.trim() || 'Tomorrow, 11:00 AM',
+      ...(formDeadline.trim() ? { applicationDeadline: formDeadline.trim() } : {}),
       atRiskFlag: false,
       atRiskReason: '',
     });
@@ -452,6 +455,18 @@ export default function StudentDirectoryView({
                     value={formNextFollowUp}
                     onChange={(e) => setFormNextFollowUp(e.target.value)}
                     placeholder="Tomorrow, 11:00 AM"
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="add-stu-deadline" className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Application Deadline (Optional)
+                  </label>
+                  <input
+                    id="add-stu-deadline"
+                    type="date"
+                    value={formDeadline}
+                    onChange={(e) => setFormDeadline(e.target.value)}
                     className="ciq-input w-full"
                   />
                 </div>

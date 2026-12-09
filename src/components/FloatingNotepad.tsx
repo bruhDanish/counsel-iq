@@ -1,11 +1,25 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { Check, Copy, GripHorizontal, Minimize2, StickyNote, Trash2 } from 'lucide-react';
-import { saveNotepadToDb, subscribeToNotepadInDb } from '../services/firestoreDb';
+import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import {
+  AlertCircle,
+  Check,
+  Copy,
+  GripHorizontal,
+  Loader2,
+  RotateCcw,
+  StickyNote,
+  Trash2,
+  X,
+} from 'lucide-react';
+import type { StudentNote, StudentProfile } from '../types';
+import { saveStudentNoteToDb, subscribeToStudentNoteInDb } from '../services/firestoreDb';
 
-const NOTEPAD_STORAGE_KEY = 'counseliq_notepad_v1';
+const STUDENT_NOTES_STORAGE_KEY = 'counseliq_student_notes_v1';
 const NOTEPAD_OPEN_STORAGE_KEY = 'counseliq_notepad_open_v1';
 const NOTEPAD_POS_STORAGE_KEY = 'counseliq_notepad_pos_v1';
 const VIEWPORT_MARGIN = 12;
+const AUTO_SAVE_DEBOUNCE_MS = 850;
+
+type SaveStatus = 'idle' | 'loading' | 'saving' | 'saved' | 'error';
 
 interface NotepadPosition {
   x: number;
@@ -13,8 +27,52 @@ interface NotepadPosition {
 }
 
 interface FloatingNotepadProps {
-  activeStudentName?: string;
+  activeStudent?: StudentProfile | null;
   userId?: string | null;
+}
+
+function loadLocalNotesMap(): Record<string, StudentNote> {
+  try {
+    const raw = localStorage.getItem(STUDENT_NOTES_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, StudentNote>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalNoteRecord(
+  studentId: string,
+  content: string,
+  userId: string | null | undefined,
+  updatedAt?: string
+) {
+  try {
+    const map = loadLocalNotesMap();
+    const existing = map[studentId];
+    const nowIso = updatedAt ?? new Date().toISOString();
+    const actor = userId || 'local-demo';
+    map[studentId] = {
+      noteId: 'primary',
+      studentId,
+      content,
+      createdAt: existing?.createdAt ?? nowIso,
+      updatedAt: nowIso,
+      createdBy: existing?.createdBy ?? actor,
+      updatedBy: actor,
+    };
+    localStorage.setItem(STUDENT_NOTES_STORAGE_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function formatSavedTime(isoString: string | null): string {
+  if (!isoString) return '';
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 }
 
 function clampToViewport(pos: NotepadPosition, width: number, height: number): NotepadPosition {
@@ -26,7 +84,9 @@ function clampToViewport(pos: NotepadPosition, width: number, height: number): N
   };
 }
 
-export default function FloatingNotepad({ activeStudentName, userId }: FloatingNotepadProps) {
+export default function FloatingNotepad({ activeStudent, userId }: FloatingNotepadProps) {
+  const studentId = activeStudent?.id ?? '';
+
   const [isOpen, setIsOpen] = useState<boolean>(() => {
     try {
       return localStorage.getItem(NOTEPAD_OPEN_STORAGE_KEY) === 'true';
@@ -36,12 +96,15 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
   });
 
   const [notes, setNotes] = useState<string>(() => {
-    try {
-      return localStorage.getItem(NOTEPAD_STORAGE_KEY) ?? '';
-    } catch {
-      return '';
-    }
+    if (!studentId) return '';
+    return loadLocalNotesMap()[studentId]?.content ?? '';
   });
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(() => {
+    if (!studentId) return null;
+    return loadLocalNotesMap()[studentId]?.updatedAt ?? null;
+  });
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [position, setPosition] = useState<NotepadPosition | null>(() => {
     try {
@@ -61,7 +124,15 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
   const [isDragging, setIsDragging] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const skipNextRemoteSaveRef = useRef(false);
+  const activeStudentIdRef = useRef<string>(studentId);
+  const draftsRef = useRef<Record<string, string>>({});
+  const dirtyStudentsRef = useRef<Set<string>>(new Set());
+  const timersRef = useRef<Record<string, number>>({});
+  const seqByStudentRef = useRef<Record<string, number>>({});
+  const statusByStudentRef = useRef<Record<string, SaveStatus>>({});
+  const lastSavedByStudentRef = useRef<Record<string, string | null>>({});
+  const errorByStudentRef = useRef<Record<string, string | null>>({});
+
   const dragStateRef = useRef<{
     startClientX: number;
     startClientY: number;
@@ -72,32 +143,161 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
     moved: boolean;
   } | null>(null);
 
-  useEffect(() => {
-    if (!userId) return;
-    const unsub = subscribeToNotepadInDb(userId, (remoteContent) => {
-      skipNextRemoteSaveRef.current = true;
-      setNotes(remoteContent);
-    });
-    return () => unsub();
-  }, [userId]);
+  const syncUiIfActive = useCallback((targetStudentId: string) => {
+    if (activeStudentIdRef.current !== targetStudentId) return;
+    setSaveStatus(statusByStudentRef.current[targetStudentId] ?? 'idle');
+    setLastSavedAt(lastSavedByStudentRef.current[targetStudentId] ?? null);
+    setSaveError(errorByStudentRef.current[targetStudentId] ?? null);
+  }, []);
 
+  const flushSaveForStudent = useCallback(
+    async (targetStudentId: string) => {
+      if (!targetStudentId) return;
+      const timerId = timersRef.current[targetStudentId];
+      if (timerId !== undefined) {
+        window.clearTimeout(timerId);
+        delete timersRef.current[targetStudentId];
+      }
+
+      const contentToSave = draftsRef.current[targetStudentId] ?? '';
+      const seqAtStart = seqByStudentRef.current[targetStudentId] ?? 0;
+
+      // Always persist locally so temporary offline interruptions never lose typed content
+      saveLocalNoteRecord(targetStudentId, contentToSave, userId);
+
+      if (!userId) {
+        dirtyStudentsRef.current.delete(targetStudentId);
+        const nowIso = new Date().toISOString();
+        statusByStudentRef.current[targetStudentId] = 'saved';
+        lastSavedByStudentRef.current[targetStudentId] = nowIso;
+        errorByStudentRef.current[targetStudentId] = null;
+        syncUiIfActive(targetStudentId);
+        return;
+      }
+
+      statusByStudentRef.current[targetStudentId] = 'saving';
+      errorByStudentRef.current[targetStudentId] = null;
+      syncUiIfActive(targetStudentId);
+
+      try {
+        await saveStudentNoteToDb(userId, targetStudentId, contentToSave, 'primary');
+        if ((seqByStudentRef.current[targetStudentId] ?? 0) === seqAtStart) {
+          dirtyStudentsRef.current.delete(targetStudentId);
+          const nowIso = new Date().toISOString();
+          saveLocalNoteRecord(targetStudentId, contentToSave, userId, nowIso);
+          statusByStudentRef.current[targetStudentId] = 'saved';
+          lastSavedByStudentRef.current[targetStudentId] = nowIso;
+          errorByStudentRef.current[targetStudentId] = null;
+          syncUiIfActive(targetStudentId);
+        }
+      } catch (err) {
+        if ((seqByStudentRef.current[targetStudentId] ?? 0) === seqAtStart) {
+          statusByStudentRef.current[targetStudentId] = 'error';
+          errorByStudentRef.current[targetStudentId] =
+            err instanceof Error ? err.message : 'Unable to save note. Draft kept locally.';
+          syncUiIfActive(targetStudentId);
+        }
+      }
+    },
+    [syncUiIfActive, userId]
+  );
+
+  // Switch active student safely: flush pending edits for previous student, never show stale notes
   useEffect(() => {
-    try {
-      localStorage.setItem(NOTEPAD_STORAGE_KEY, notes);
-    } catch {
-      // Ignore storage quota errors
+    const prevStudentId = activeStudentIdRef.current;
+    if (prevStudentId && prevStudentId !== studentId) {
+      if (timersRef.current[prevStudentId] !== undefined || dirtyStudentsRef.current.has(prevStudentId)) {
+        void flushSaveForStudent(prevStudentId);
+      }
     }
 
-    if (!userId) return;
-    if (skipNextRemoteSaveRef.current) {
-      skipNextRemoteSaveRef.current = false;
+    activeStudentIdRef.current = studentId;
+
+    if (!studentId) {
+      setNotes('');
+      setSaveStatus('idle');
+      setLastSavedAt(null);
+      setSaveError(null);
       return;
     }
-    const timer = window.setTimeout(() => {
-      void saveNotepadToDb(userId, notes).catch(() => {});
-    }, 500);
-    return () => window.clearTimeout(timer);
-  }, [notes, userId]);
+
+    const localRecord = loadLocalNotesMap()[studentId];
+    const hasPendingLocalDraft = dirtyStudentsRef.current.has(studentId);
+
+    if (hasPendingLocalDraft && draftsRef.current[studentId] !== undefined) {
+      setNotes(draftsRef.current[studentId]);
+      setSaveStatus(statusByStudentRef.current[studentId] ?? 'saving');
+      setLastSavedAt(lastSavedByStudentRef.current[studentId] ?? localRecord?.updatedAt ?? null);
+      setSaveError(errorByStudentRef.current[studentId] ?? null);
+    } else if (!userId) {
+      const content = localRecord?.content ?? '';
+      draftsRef.current[studentId] = content;
+      setNotes(content);
+      setSaveStatus(localRecord?.updatedAt ? 'saved' : 'idle');
+      setLastSavedAt(localRecord?.updatedAt ?? null);
+      setSaveError(null);
+    } else {
+      // Clear previous student's text immediately while fetching the new student's remote note
+      setNotes('');
+      setSaveStatus('loading');
+      setLastSavedAt(null);
+      setSaveError(null);
+    }
+
+    if (!userId) return;
+
+    const unsub = subscribeToStudentNoteInDb(
+      userId,
+      studentId,
+      (remoteNote) => {
+        if (activeStudentIdRef.current !== studentId) return;
+        // Never overwrite active unsaved local typing with an older remote snapshot
+        if (dirtyStudentsRef.current.has(studentId)) return;
+
+        const nextContent = remoteNote?.content ?? '';
+        draftsRef.current[studentId] = nextContent;
+        setNotes(nextContent);
+
+        if (remoteNote) {
+          saveLocalNoteRecord(studentId, nextContent, userId, remoteNote.updatedAt);
+          statusByStudentRef.current[studentId] = 'saved';
+          lastSavedByStudentRef.current[studentId] = remoteNote.updatedAt;
+          setSaveStatus('saved');
+          setLastSavedAt(remoteNote.updatedAt);
+        } else {
+          statusByStudentRef.current[studentId] = 'idle';
+          lastSavedByStudentRef.current[studentId] = null;
+          setSaveStatus('idle');
+          setLastSavedAt(null);
+        }
+        setSaveError(null);
+      },
+      (err) => {
+        if (activeStudentIdRef.current !== studentId) return;
+        const fallback = loadLocalNotesMap()[studentId];
+        if (fallback) {
+          draftsRef.current[studentId] = fallback.content;
+          setNotes(fallback.content);
+          setLastSavedAt(fallback.updatedAt);
+        }
+        setSaveStatus('error');
+        setSaveError(err.message || 'Failed to load saved note from Firestore.');
+      },
+      'primary'
+    );
+
+    return () => unsub();
+  }, [studentId, userId, flushSaveForStudent]);
+
+  // Flush all pending timers on unmount
+  useEffect(() => {
+    return () => {
+      for (const pendingId of Object.keys(timersRef.current)) {
+        window.clearTimeout(timersRef.current[pendingId]);
+        delete timersRef.current[pendingId];
+      }
+    };
+  }, []);
 
   useEffect(() => {
     try {
@@ -116,7 +316,6 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
     }
   }, [position]);
 
-  // Keep moved notepad clamped inside the viewport when toggling size or resizing window
   useEffect(() => {
     const syncBounds = () => {
       const el = containerRef.current;
@@ -158,6 +357,38 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
     };
   }, [isDragging]);
 
+  const handleNoteChange = (nextValue: string) => {
+    if (!studentId) return;
+    setNotes(nextValue);
+
+    draftsRef.current[studentId] = nextValue;
+    dirtyStudentsRef.current.add(studentId);
+    seqByStudentRef.current[studentId] = (seqByStudentRef.current[studentId] ?? 0) + 1;
+
+    saveLocalNoteRecord(studentId, nextValue, userId);
+
+    statusByStudentRef.current[studentId] = 'saving';
+    errorByStudentRef.current[studentId] = null;
+    setSaveStatus('saving');
+    setSaveError(null);
+
+    if (timersRef.current[studentId] !== undefined) {
+      window.clearTimeout(timersRef.current[studentId]);
+    }
+    timersRef.current[studentId] = window.setTimeout(() => {
+      void flushSaveForStudent(studentId);
+    }, AUTO_SAVE_DEBOUNCE_MS);
+  };
+
+  const handleClearNotes = () => {
+    if (!studentId || !notes) return;
+    setNotes('');
+    draftsRef.current[studentId] = '';
+    dirtyStudentsRef.current.add(studentId);
+    seqByStudentRef.current[studentId] = (seqByStudentRef.current[studentId] ?? 0) + 1;
+    void flushSaveForStudent(studentId);
+  };
+
   const startDrag = (e: ReactPointerEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     const el = containerRef.current;
@@ -190,6 +421,8 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
     ? { left: `${position.x}px`, top: `${position.y}px` }
     : { right: '20px', bottom: '20px' };
 
+  const savedTimeText = formatSavedTime(lastSavedAt);
+
   if (!isOpen) {
     return (
       <div ref={containerRef} style={positionStyle} className="fixed z-40">
@@ -203,7 +436,7 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
             }
             setIsOpen(true);
           }}
-          aria-label="Open quick notepad (drag to move)"
+          aria-label="Open student notepad (drag to move)"
           title="Click to open, drag to move"
           className={`ciq-card-elevated inline-flex items-center gap-2 px-3.5 py-2.5 !rounded-full font-mono text-[12px] font-bold text-[var(--text-primary)] hover:border-[var(--text-primary)] transition-colors select-none touch-none ${
             isDragging ? 'cursor-grabbing' : 'cursor-grab'
@@ -219,6 +452,11 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
             )}
           </span>
           <span>Notepad</span>
+          {activeStudent && (
+            <span className="text-[11px] font-normal text-[var(--text-secondary)] max-w-[96px] truncate hidden sm:inline">
+              · {activeStudent.name.split(' ')[0]}
+            </span>
+          )}
         </button>
       </div>
     );
@@ -228,9 +466,10 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
     <aside
       ref={containerRef}
       style={positionStyle}
-      aria-label="Floating quick notepad"
-      className="fixed z-40 w-[calc(100vw-2.5rem)] max-w-[340px] ciq-card-elevated overflow-hidden flex flex-col"
+      aria-label="Student-wise floating notepad"
+      className="fixed z-40 w-[calc(100vw-2.5rem)] max-w-[360px] ciq-card-elevated overflow-hidden flex flex-col"
     >
+      {/* Top Drag Header */}
       <div
         onPointerDown={startDrag}
         title="Drag to move notepad"
@@ -241,20 +480,15 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
         <div className="flex items-center gap-2 min-w-0">
           <GripHorizontal className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
           <StickyNote className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
-          <span className="font-mono text-[12px] font-bold text-[var(--text-primary)] truncate">
-            Quick Notepad
+          <span className="font-mono text-[12px] font-bold tracking-[0.04em] text-[var(--text-primary)]">
+            NOTEPAD
           </span>
-          {activeStudentName && (
-            <span className="font-mono text-[11px] font-normal text-[var(--text-secondary)] bg-[var(--bg-card)] border border-[var(--border-primary)] px-1.5 py-0.5 rounded truncate max-w-[110px]">
-              {activeStudentName}
-            </span>
-          )}
         </div>
         <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
           <button
             type="button"
             onClick={() => void handleCopy()}
-            disabled={!notes.trim()}
+            disabled={!notes.trim() || saveStatus === 'loading'}
             title="Copy notes"
             aria-label="Copy notes"
             className="ciq-btn-ghost !min-h-[28px] !px-1.5"
@@ -267,10 +501,10 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
           </button>
           <button
             type="button"
-            onClick={() => setNotes('')}
-            disabled={!notes}
-            title="Clear notes"
-            aria-label="Clear notes"
+            onClick={handleClearNotes}
+            disabled={!notes || saveStatus === 'loading'}
+            title="Clear student notes"
+            aria-label="Clear student notes"
             className="ciq-btn-ghost !min-h-[28px] !px-1.5"
             style={notes ? { color: 'var(--status-danger-text)' } : undefined}
           >
@@ -279,26 +513,106 @@ export default function FloatingNotepad({ activeStudentName, userId }: FloatingN
           <button
             type="button"
             onClick={() => setIsOpen(false)}
-            title="Minimize notepad"
-            aria-label="Minimize notepad"
+            title="Close notepad"
+            aria-label="Close notepad"
             className="ciq-btn-ghost !min-h-[28px] !px-1.5"
           >
-            <Minimize2 className="w-3.5 h-3.5" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </div>
 
-      <textarea
-        value={notes}
-        onChange={(e) => setNotes(e.target.value)}
-        placeholder="Jot down quick call notes, parent objections, follow-up numbers, or reminders across tabs..."
-        rows={7}
-        className="w-full px-3.5 py-2.5 text-[13px] text-[var(--text-primary)] bg-[var(--bg-transcript)] placeholder:text-[var(--text-muted)] leading-relaxed resize-y min-h-[140px] max-h-[300px] focus:outline-none"
-      />
+      {/* Active Student Context Bar */}
+      <div className="px-3.5 py-2 bg-[var(--bg-card)] border-b border-[var(--border-primary)] flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="text-[12px] text-[var(--text-primary)] truncate">
+            <span className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              Student:{' '}
+            </span>
+            <span className="font-semibold">
+              {activeStudent ? activeStudent.name : 'No student selected'}
+            </span>
+          </div>
+          {activeStudent && (
+            <div className="text-[11px] text-[var(--text-muted)] truncate">
+              {activeStudent.preferredCourse} · {activeStudent.campus}
+            </div>
+          )}
+        </div>
+        {activeStudent && (
+          <span className="font-mono text-[10px] font-bold px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)] shrink-0">
+            {activeStudent.id}
+          </span>
+        )}
+      </div>
 
-      <div className="px-3.5 py-2 bg-[var(--bg-assistant)] border-t border-[var(--border-primary)] flex items-center justify-between font-mono text-[11px] text-[var(--text-muted)]">
-        <span>{userId ? 'Synced to Firestore · Drag header' : 'Auto-saved · Drag header to move'}</span>
-        <span className="tabular-nums">{notes.length} chars</span>
+      {/* Note Editor */}
+      {!activeStudent ? (
+        <div className="px-3.5 py-8 text-center text-[12px] text-[var(--text-secondary)] bg-[var(--bg-transcript)]">
+          Select a student or lead to view and record private counseling notes.
+        </div>
+      ) : saveStatus === 'loading' ? (
+        <div className="px-3.5 py-12 flex items-center justify-center gap-2 text-[12px] font-mono text-[var(--text-secondary)] bg-[var(--bg-transcript)] min-h-[168px]">
+          <Loader2 className="w-4 h-4 animate-spin" />
+          <span>Loading {activeStudent.name}&apos;s notes...</span>
+        </div>
+      ) : (
+        <textarea
+          value={notes}
+          onChange={(e) => handleNoteChange(e.target.value)}
+          placeholder={`Write counseling notes for ${activeStudent.name}...`}
+          rows={7}
+          className="w-full px-3.5 py-2.5 text-[13px] text-[var(--text-primary)] bg-[var(--bg-transcript)] placeholder:text-[var(--text-muted)] leading-relaxed resize-y min-h-[168px] max-h-[300px] focus:outline-none"
+        />
+      )}
+
+      {/* Save Status & Timestamp Footer */}
+      <div className="px-3.5 py-2 bg-[var(--bg-assistant)] border-t border-[var(--border-primary)] flex items-center justify-between gap-2 font-mono text-[11px]">
+        <div className="flex items-center gap-1.5 min-w-0 truncate">
+          {saveStatus === 'saving' && (
+            <>
+              <Loader2 className="w-3 h-3 animate-spin text-[var(--text-secondary)] shrink-0" />
+              <span className="text-[var(--text-secondary)]">Saving...</span>
+            </>
+          )}
+          {saveStatus === 'saved' && (
+            <span className="text-[var(--text-muted)] truncate">
+              Saved automatically{savedTimeText ? ` · Last saved at ${savedTimeText}` : ''}
+            </span>
+          )}
+          {saveStatus === 'idle' && (
+            <span className="text-[var(--text-muted)] truncate">
+              {userId ? 'Synced per student · Ready' : 'Saved locally per student · Ready'}
+            </span>
+          )}
+          {saveStatus === 'loading' && (
+            <span className="text-[var(--text-muted)] truncate">Syncing student note...</span>
+          )}
+          {saveStatus === 'error' && (
+            <span
+              className="inline-flex items-center gap-1 truncate"
+              style={{ color: 'var(--status-danger-text)' }}
+              title={saveError ?? 'Save error'}
+            >
+              <AlertCircle className="w-3 h-3 shrink-0" />
+              <span className="truncate">Save failed (kept locally)</span>
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          {saveStatus === 'error' && studentId && (
+            <button
+              type="button"
+              onClick={() => void flushSaveForStudent(studentId)}
+              className="inline-flex items-center gap-1 font-mono text-[11px] font-bold underline text-[var(--text-primary)]"
+            >
+              <RotateCcw className="w-3 h-3" />
+              Retry
+            </button>
+          )}
+          <span className="tabular-nums text-[var(--text-muted)]">{notes.length} chars</span>
+        </div>
       </div>
     </aside>
   );

@@ -122,8 +122,49 @@ export interface StudentProfile {
   preCallBrief: string;
   doNotPitch: string[];
   nextFollowUp: string;
+  applicationDeadline?: string;
   atRiskFlag: boolean;
   atRiskReason: string;
+}
+
+export interface StudentNote {
+  noteId: string;
+  studentId: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  updatedBy: string;
+}
+
+export type NotificationType = 'followup' | 'overdue' | 'deadline' | 'task';
+export type NotificationBucket = 'overdue' | 'today' | 'tomorrow' | 'upcoming' | 'earlier';
+export type NotificationPriority = 'urgent' | 'high' | 'medium' | 'low';
+export type NotificationStatus = 'unread' | 'read' | 'resolved';
+
+export interface NotificationSettings {
+  followUpHoursBefore: number;
+  deadlineDaysBefore: number;
+  urgentDeadlineHoursBefore: number;
+}
+
+export interface AppNotification {
+  notificationId: string;
+  userId: string;
+  studentId: string;
+  studentName: string;
+  relatedTaskId: string;
+  type: NotificationType;
+  title: string;
+  description: string;
+  dueAt: string;
+  dueLabel: string;
+  bucket: NotificationBucket;
+  createdAt: string;
+  readAt: string | null;
+  status: NotificationStatus;
+  priority: NotificationPriority;
+  actionLabel: string;
 }
 
 export interface KnowledgeBaseItem {

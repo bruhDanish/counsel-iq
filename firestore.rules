@@ -38,6 +38,7 @@ rules_version = '2';
 //      - preCallBrief: string (required, 0..3000 chars)
 //      - doNotPitch: list (required, max 25 items)
 //      - nextFollowUp: string (required, 0..200 chars)
+//      - applicationDeadline: string (optional, 0..100 chars)
 //      - atRiskFlag: bool (required)
 //      - atRiskReason: string (required, 0..1000 chars)
 //
@@ -82,7 +83,45 @@ rules_version = '2';
 //      - content: string (required, 1..10000 chars)
 //      - updatedAt: string (required, 1..60 chars)
 //
-// 5. Singleton Document: users/{userId}/meta/notepad
+// 5. Subcollection: users/{userId}/students/{studentId}/notes
+//    Document ID: {noteId}
+//    Fields:
+//      - noteId: string (required, immutable, == noteId, 1..100 chars)
+//      - studentId: string (required, immutable, == studentId, 1..100 chars)
+//      - content: string (required, 0..50000 chars)
+//      - createdAt: timestamp (required, immutable)
+//      - updatedAt: timestamp (required)
+//      - createdBy: string (required, immutable, == userId)
+//      - updatedBy: string (required, == userId)
+//
+// 6. Subcollection: users/{userId}/notifications
+//    Document ID: {notificationId}
+//    Fields:
+//      - notificationId: string (required, immutable, == notificationId, 1..160 chars)
+//      - userId: string (required, immutable, == userId)
+//      - studentId: string (required, immutable, 1..100 chars)
+//      - studentName: string (required, 1..120 chars)
+//      - relatedTaskId: string (required, immutable, 1..160 chars)
+//      - type: string (required, 'followup' | 'overdue' | 'deadline' | 'task')
+//      - title: string (required, 1..160 chars)
+//      - description: string (required, 1..500 chars)
+//      - dueAt: string (required, 0..60 chars)
+//      - dueLabel: string (required, 0..120 chars)
+//      - bucket: string (required, 'overdue' | 'today' | 'tomorrow' | 'upcoming' | 'earlier')
+//      - createdAt: string (required, immutable, 1..60 chars)
+//      - readAt: string | null (required, null or 1..60 chars)
+//      - status: string (required, 'unread' | 'read' | 'resolved')
+//      - priority: string (required, 'urgent' | 'high' | 'medium' | 'low')
+//      - actionLabel: string (required, 1..60 chars)
+//
+// 7. Singleton Document: users/{userId}/meta/notificationSettings
+//    Fields:
+//      - followUpHoursBefore: number (required, 1..168)
+//      - deadlineDaysBefore: number (required, 1..60)
+//      - urgentDeadlineHoursBefore: number (required, 1..72)
+//      - updatedAt: timestamp (required)
+//
+// 8. Singleton Document: users/{userId}/meta/notepad
 //    Fields:
 //      - content: string (required, 0..50000 chars)
 //      - updatedAt: timestamp (required)
@@ -196,7 +235,7 @@ service cloud.firestore {
         'id', 'profileCategory', 'name', 'parentName', 'phone', 'email', 'preferredCourse',
         'campus', 'assignedCounselor', 'leadStatus', 'leadRationale',
         'preferredLanguage', 'studentSentiment', 'parentSentiment',
-        'preCallBrief', 'doNotPitch', 'nextFollowUp', 'atRiskFlag', 'atRiskReason'
+        'preCallBrief', 'doNotPitch', 'nextFollowUp', 'applicationDeadline', 'atRiskFlag', 'atRiskReason'
       ];
       return hasRequiredFields(data, requiredFields)
         && hasOnlyAllowedFields(data, allowedFields)
@@ -218,6 +257,7 @@ service cloud.firestore {
         && isStringWithLength(data.preCallBrief, 0, 3000)
         && isValidList(data.doNotPitch, 25)
         && isStringWithLength(data.nextFollowUp, 0, 200)
+        && (!('applicationDeadline' in data) || isStringWithLength(data.applicationDeadline, 0, 100))
         && data.atRiskFlag is bool
         && isStringWithLength(data.atRiskReason, 0, 1000);
     }
@@ -304,6 +344,61 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidStudentNote(data, userId, studentId, noteId) {
+      let fields = ['noteId', 'studentId', 'content', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isStringWithLength(data.noteId, 1, 100)
+        && data.noteId == noteId
+        && isStringWithLength(data.studentId, 1, 100)
+        && data.studentId == studentId
+        && isStringWithLength(data.content, 0, 50000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdBy is string
+        && data.createdBy == userId
+        && data.updatedBy is string
+        && data.updatedBy == userId;
+    }
+
+    function isValidNotification(data, userId, notificationId) {
+      let fields = [
+        'notificationId', 'userId', 'studentId', 'studentName', 'relatedTaskId',
+        'type', 'title', 'description', 'dueAt', 'dueLabel', 'bucket',
+        'createdAt', 'readAt', 'status', 'priority', 'actionLabel'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isStringWithLength(data.notificationId, 1, 160)
+        && data.notificationId == notificationId
+        && data.userId is string
+        && data.userId == userId
+        && isStringWithLength(data.studentId, 1, 100)
+        && isStringWithLength(data.studentName, 1, 120)
+        && isStringWithLength(data.relatedTaskId, 1, 160)
+        && data.type in ['followup', 'overdue', 'deadline', 'task']
+        && isStringWithLength(data.title, 1, 160)
+        && isStringWithLength(data.description, 1, 500)
+        && isStringWithLength(data.dueAt, 0, 60)
+        && isStringWithLength(data.dueLabel, 0, 120)
+        && data.bucket in ['overdue', 'today', 'tomorrow', 'upcoming', 'earlier']
+        && isStringWithLength(data.createdAt, 1, 60)
+        && (data.readAt == null || isStringWithLength(data.readAt, 1, 60))
+        && data.status in ['unread', 'read', 'resolved']
+        && data.priority in ['urgent', 'high', 'medium', 'low']
+        && isStringWithLength(data.actionLabel, 1, 60);
+    }
+
+    function isValidNotificationSettings(data) {
+      let fields = ['followUpHoursBefore', 'deadlineDaysBefore', 'urgentDeadlineHoursBefore', 'updatedAt'];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isNumberInRange(data.followUpHoursBefore, 1, 168)
+        && isNumberInRange(data.deadlineDaysBefore, 1, 60)
+        && isNumberInRange(data.urgentDeadlineHoursBefore, 1, 72)
+        && data.updatedAt is timestamp;
+    }
+
     // =========================================================================
     // Collection Rules
     // =========================================================================
@@ -327,6 +422,16 @@ service cloud.firestore {
           && areImmutableFieldsUnchanged(['id'])
           && isValidStudent(request.resource.data, studentId);
         allow delete: if isOwner(userId);
+
+        match /notes/{noteId} {
+          allow read: if isOwner(userId);
+          allow create: if isOwner(userId)
+            && isValidStudentNote(request.resource.data, userId, studentId, noteId);
+          allow update: if isOwner(userId)
+            && areImmutableFieldsUnchanged(['noteId', 'studentId', 'createdAt', 'createdBy'])
+            && isValidStudentNote(request.resource.data, userId, studentId, noteId);
+          allow delete: if isOwner(userId);
+        }
       }
 
       match /calls/{callId} {
@@ -349,12 +454,31 @@ service cloud.firestore {
         allow delete: if isOwner(userId);
       }
 
+      match /notifications/{notificationId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidNotification(request.resource.data, userId, notificationId);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['notificationId', 'userId', 'studentId', 'relatedTaskId', 'createdAt'])
+          && isValidNotification(request.resource.data, userId, notificationId);
+        allow delete: if isOwner(userId);
+      }
+
       match /meta/notepad {
         allow read: if isOwner(userId);
         allow create: if isOwner(userId)
           && isValidNotepad(request.resource.data);
         allow update: if isOwner(userId)
           && isValidNotepad(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+
+      match /meta/notificationSettings {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidNotificationSettings(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidNotificationSettings(request.resource.data);
         allow delete: if isOwner(userId);
       }
     }

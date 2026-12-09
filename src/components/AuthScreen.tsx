@@ -17,7 +17,6 @@ import {
   Loader2,
   Lock,
   Mail,
-  ShieldCheck,
   User,
 } from 'lucide-react';
 import { auth, googleProvider, isFirebaseConfigured } from '../lib/firebase';
@@ -229,7 +228,7 @@ export default function AuthScreen({
             className="px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-auth-glass-header)]"
           >
             <div className="flex items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-2">
                   <span className="font-mono text-[20px] font-bold tracking-tight text-[var(--text-primary)]">
                     CounselIQ
@@ -242,11 +241,7 @@ export default function AuthScreen({
                   Admissions Intelligence &amp; Co-Pilot Workspace
                 </p>
               </div>
-              <div className="flex items-center gap-2 shrink-0">
-                <span className="hidden sm:inline-flex items-center gap-1 px-2 py-1 font-mono text-[11px] font-bold bg-[var(--bg-auth-glass-segment)] text-[var(--text-auth-label)] border border-[var(--border-primary)] rounded-[6px]">
-                  <ShieldCheck className="w-3.5 h-3.5" />
-                  Auth
-                </span>
+              <div className="shrink-0">
                 <ThemeToggle />
               </div>
             </div>

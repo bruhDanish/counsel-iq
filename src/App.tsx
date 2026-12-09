@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import gsap from 'gsap';
 import {
   BarChart3,
+  Bell,
   Code2,
   Database,
   FileAudio,
@@ -19,18 +20,26 @@ import {
 import { auth, isFirebaseConfigured } from './lib/firebase';
 import {
   initializeUserDatabase,
+  markAllNotificationsReadInDb,
+  markNotificationReadInDb,
   resetWorkspaceInDb,
   saveCallAnalysisToDb,
   saveKnowledgeItemToDb,
+  saveNotificationSettingsInDb,
   saveStudentToDb,
+  subscribeToNotificationSettingsInDb,
+  subscribeToNotificationsInDb,
   subscribeToUserWorkspace,
+  syncNotificationsInDb,
   updateCallCommitmentsInDb,
 } from './services/firestoreDb';
 import AuthScreen from './components/AuthScreen';
 import type {
+  AppNotification,
   CallAnalysisResult,
   CallRecord,
   KnowledgeBaseItem,
+  NotificationSettings,
   StudentProfile,
 } from './types';
 import {
@@ -47,15 +56,30 @@ import StudentDirectoryView from './components/StudentDirectoryView';
 import SuccessRadarView from './components/SuccessRadarView';
 import AnalyticsKnowledgeView from './components/AnalyticsKnowledgeView';
 import FastApiBlueprintView from './components/FastApiBlueprintView';
+import NotificationsView from './components/NotificationsView';
 import FloatingNotepad from './components/FloatingNotepad';
 import ThemeToggle from './components/ThemeToggle';
+import {
+  DEFAULT_NOTIFICATION_SETTINGS,
+  deriveEligibleNotifications,
+  reconcileNotifications,
+} from './utils/notifications';
 
-type NavTab = 'copilot' | 'recording' | 'students' | 'radar' | 'analytics' | 'blueprint';
+type NavTab =
+  | 'copilot'
+  | 'recording'
+  | 'students'
+  | 'radar'
+  | 'analytics'
+  | 'blueprint'
+  | 'notifications';
 
 const STORAGE_KEYS = {
   students: 'counseliq_students_v1',
   calls: 'counseliq_calls_v1',
   kb: 'counseliq_kb_v1',
+  notifications: 'counseliq_notifications_v1',
+  notificationSettings: 'counseliq_notification_settings_v1',
 };
 
 function loadStored<T>(key: string, fallback: T): T {
@@ -98,6 +122,12 @@ const NAV_GROUPS: Array<{
       { id: 'blueprint', label: 'FastAPI Blueprint', breadcrumb: '24-Hour FastAPI Blueprint', icon: Code2 },
     ],
   },
+  {
+    category: 'ACTIVITY',
+    items: [
+      { id: 'notifications', label: 'Notifications', breadcrumb: 'Notification Centre', icon: Bell },
+    ],
+  },
 ];
 
 const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
@@ -125,6 +155,13 @@ export default function App() {
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(() =>
     loadStored(STORAGE_KEYS.kb, INITIAL_KNOWLEDGE_BASE)
   );
+  const [storedNotifications, setStoredNotifications] = useState<AppNotification[]>(() =>
+    loadStored(STORAGE_KEYS.notifications, [])
+  );
+  const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(() =>
+    loadStored(STORAGE_KEYS.notificationSettings, DEFAULT_NOTIFICATION_SETTINGS)
+  );
+  const [notificationTick, setNotificationTick] = useState<number>(() => Date.now());
 
   const [selectedStudentId, setSelectedStudentId] = useState<string>(
     () => INITIAL_STUDENTS[0].id
@@ -213,6 +250,8 @@ export default function App() {
     if (!isFirebaseConfigured || !authUser) return;
 
     let unsubWorkspace: (() => void) | null = null;
+    let unsubNotifications: (() => void) | null = null;
+    let unsubNotifSettings: (() => void) | null = null;
     let cancelled = false;
 
     const initAndSubscribe = async () => {
@@ -237,6 +276,17 @@ export default function App() {
           },
           onError: (err) => setDbError(err.message),
         });
+
+        unsubNotifications = subscribeToNotificationsInDb(
+          authUser.uid,
+          (rows) => setStoredNotifications(rows),
+          (err) => setDbError(err.message)
+        );
+
+        unsubNotifSettings = subscribeToNotificationSettingsInDb(
+          authUser.uid,
+          (remoteSettings) => setNotificationSettings(remoteSettings)
+        );
       } catch (err) {
         if (!cancelled) {
           setDbError(err instanceof Error ? err.message : 'Failed to initialize Cloud Firestore.');
@@ -249,6 +299,8 @@ export default function App() {
     return () => {
       cancelled = true;
       unsubWorkspace?.();
+      unsubNotifications?.();
+      unsubNotifSettings?.();
     };
   }, [authUser]);
 
@@ -275,6 +327,81 @@ export default function App() {
       // Ignore storage quota errors
     }
   }, [knowledgeBase]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.notifications, JSON.stringify(storedNotifications));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [storedNotifications]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.notificationSettings, JSON.stringify(notificationSettings));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [notificationSettings]);
+
+  // Periodically refresh notification eligibility every 60s
+  useEffect(() => {
+    const interval = window.setInterval(() => {
+      setNotificationTick(Date.now());
+    }, 60_000);
+    return () => window.clearInterval(interval);
+  }, []);
+
+  const currentActorId = authUser?.uid ?? 'local-demo';
+
+  const { activeNotifications, notificationUpserts, notificationResolveIds } = useMemo(() => {
+    const derived = deriveEligibleNotifications({
+      students,
+      calls,
+      knowledgeBase,
+      settings: notificationSettings,
+      userId: currentActorId,
+      now: new Date(notificationTick),
+    });
+    const scopedStored = storedNotifications.filter((n) => n.userId === currentActorId);
+    const reconciled = reconcileNotifications(derived, scopedStored);
+    return {
+      activeNotifications: reconciled.active,
+      notificationUpserts: reconciled.upserts,
+      notificationResolveIds: reconciled.resolveIds,
+    };
+  }, [students, calls, knowledgeBase, notificationSettings, currentActorId, notificationTick, storedNotifications]);
+
+  // Sync only genuine diffs back to storage / Firestore (prevents duplicate creation & loops)
+  useEffect(() => {
+    if (authUser && !dbInitialized) return;
+    if (notificationUpserts.length === 0 && notificationResolveIds.length === 0) return;
+
+    setStoredNotifications((prev) => {
+      const otherUsers = prev.filter((n) => n.userId !== currentActorId);
+      const currentMap = new Map(
+        prev.filter((n) => n.userId === currentActorId).map((n) => [n.notificationId, n])
+      );
+      for (const item of notificationUpserts) {
+        currentMap.set(item.notificationId, item);
+      }
+      for (const id of notificationResolveIds) {
+        const existing = currentMap.get(id);
+        if (existing) {
+          currentMap.set(id, { ...existing, status: 'resolved' });
+        }
+      }
+      return [...otherUsers, ...Array.from(currentMap.values())];
+    });
+
+    if (authUser) {
+      void syncNotificationsInDb(authUser.uid, notificationUpserts, notificationResolveIds).catch(
+        (err) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to sync notifications.');
+        }
+      );
+    }
+  }, [authUser, dbInitialized, currentActorId, notificationUpserts, notificationResolveIds]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -484,10 +611,12 @@ export default function App() {
     setStudents(INITIAL_STUDENTS);
     setCalls(INITIAL_CALLS);
     setKnowledgeBase(INITIAL_KNOWLEDGE_BASE);
+    setStoredNotifications([]);
     setSelectedStudentId(INITIAL_STUDENTS[0].id);
     localStorage.removeItem(STORAGE_KEYS.students);
     localStorage.removeItem(STORAGE_KEYS.calls);
     localStorage.removeItem(STORAGE_KEYS.kb);
+    localStorage.removeItem(STORAGE_KEYS.notifications);
     if (authUser) {
       void resetWorkspaceInDb(authUser.uid).catch((err) => {
         setDbError(err instanceof Error ? err.message : 'Failed to reset Firestore workspace.');
@@ -495,6 +624,76 @@ export default function App() {
     }
     showToast('Reset workspace to initial multi-campus seed records.');
   };
+
+  const handleMarkNotificationRead = useCallback(
+    (notificationId: string) => {
+      const readAt = new Date().toISOString();
+      setStoredNotifications((prev) =>
+        prev.map((n) =>
+          n.notificationId === notificationId && n.userId === currentActorId
+            ? { ...n, status: 'read', readAt }
+            : n
+        )
+      );
+      if (authUser) {
+        void markNotificationReadInDb(authUser.uid, notificationId, readAt).catch((err) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to mark notification as read.');
+        });
+      }
+    },
+    [authUser, currentActorId]
+  );
+
+  const handleMarkAllNotificationsRead = useCallback(() => {
+    const unreadIds = activeNotifications
+      .filter((n) => n.status === 'unread')
+      .map((n) => n.notificationId);
+    if (unreadIds.length === 0) return;
+
+    const readAt = new Date().toISOString();
+    const unreadSet = new Set(unreadIds);
+    setStoredNotifications((prev) =>
+      prev.map((n) =>
+        n.userId === currentActorId && unreadSet.has(n.notificationId)
+          ? { ...n, status: 'read', readAt }
+          : n
+      )
+    );
+    if (authUser) {
+      void markAllNotificationsReadInDb(authUser.uid, unreadIds, readAt).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to mark all notifications as read.');
+      });
+    }
+    showToast('Marked all notifications as read.');
+  }, [activeNotifications, authUser, currentActorId]);
+
+  const handleUpdateNotificationSettings = useCallback(
+    (next: NotificationSettings) => {
+      setNotificationSettings(next);
+      if (authUser) {
+        void saveNotificationSettingsInDb(authUser.uid, next).catch((err) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to save notification settings.');
+        });
+      }
+    },
+    [authUser]
+  );
+
+  const handleOpenNotificationTarget = useCallback(
+    (notification: AppNotification) => {
+      if (notification.status === 'unread') {
+        handleMarkNotificationRead(notification.notificationId);
+      }
+      const targetExists = students.some((s) => s.id === notification.studentId);
+      if (!targetExists) {
+        showToast('Referenced student record is no longer available.');
+        return;
+      }
+      setSelectedStudentId(notification.studentId);
+      setActiveTab('students');
+    },
+    [handleMarkNotificationRead, students]
+  );
 
   if (authLoading) {
     return (
@@ -525,6 +724,9 @@ export default function App() {
     (sum, c) => sum + c.commitments.filter((cm) => cm.status === 'Overdue').length,
     0
   );
+  const unreadNotificationsCount = activeNotifications.filter((n) => n.status === 'unread').length;
+  const unreadBadgeLabel =
+    unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount > 0 ? String(unreadNotificationsCount) : null;
 
   const renderSidebarContent = (isMobile = false) => (
     <>
@@ -571,6 +773,14 @@ export default function App() {
                         }}
                       >
                         {overdueCommitmentsCount}
+                      </span>
+                    )}
+                    {item.id === 'notifications' && unreadBadgeLabel && (
+                      <span
+                        aria-label={`${unreadNotificationsCount} unread notifications`}
+                        className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
+                      >
+                        {unreadBadgeLabel}
                       </span>
                     )}
                   </button>
@@ -855,6 +1065,8 @@ export default function App() {
           {activeTab === 'recording' && (
             <RecordingAnalyzerView
               students={students}
+              selectedStudentId={selectedStudentId}
+              onSelectStudent={setSelectedStudentId}
               counselorName={activeCounselorName}
               knowledgeBase={knowledgeBase}
               onViewStudentProfile={(studentId) => {
@@ -904,11 +1116,23 @@ export default function App() {
           )}
 
           {activeTab === 'blueprint' && <FastApiBlueprintView />}
+
+          {activeTab === 'notifications' && (
+            <NotificationsView
+              notifications={activeNotifications}
+              students={students}
+              settings={notificationSettings}
+              onUpdateSettings={handleUpdateNotificationSettings}
+              onMarkAsRead={handleMarkNotificationRead}
+              onMarkAllAsRead={handleMarkAllNotificationsRead}
+              onOpenNotificationTarget={handleOpenNotificationTarget}
+            />
+          )}
         </main>
       </div>
 
-      {/* Persistent Hovering Quick Notepad across all tabs */}
-      <FloatingNotepad activeStudentName={selectedStudent?.name} userId={authUser?.uid ?? null} />
+      {/* Persistent Student-Wise Floating Notepad across all tabs */}
+      <FloatingNotepad activeStudent={selectedStudent} userId={authUser?.uid ?? null} />
     </div>
   );
 }

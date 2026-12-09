@@ -18,6 +18,8 @@ import AnalysisReviewCard from './AnalysisReviewCard';
 
 interface RecordingAnalyzerViewProps {
   students: StudentProfile[];
+  selectedStudentId?: string;
+  onSelectStudent?: (studentId: string) => void;
   counselorName: string;
   knowledgeBase: KnowledgeBaseItem[];
   onViewStudentProfile?: (studentId: string) => void;
@@ -63,12 +65,15 @@ function inferAudioMimeType(file: File): string {
 
 export default function RecordingAnalyzerView({
   students,
+  selectedStudentId: controlledStudentId,
+  onSelectStudent,
   counselorName,
   knowledgeBase,
   onViewStudentProfile,
   onSaveCallAnalysis,
 }: RecordingAnalyzerViewProps) {
-  const [selectedStudentId, setSelectedStudentId] = useState(students[5]?.id ?? students[0]?.id ?? '');
+  const [localStudentId, setLocalStudentId] = useState(students[5]?.id ?? students[0]?.id ?? '');
+  const selectedStudentId = controlledStudentId ?? localStudentId;
   const [speakerHint, setSpeakerHint] = useState('');
   const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
   const [transcript, setTranscript] = useState('');
@@ -269,7 +274,8 @@ export default function RecordingAnalyzerView({
   const handleLinkedStudentChange = (nextStudentId: string) => {
     const prevStudent = selectedStudent;
     const nextStudent = students.find((s) => s.id === nextStudentId);
-    setSelectedStudentId(nextStudentId);
+    setLocalStudentId(nextStudentId);
+    onSelectStudent?.(nextStudentId);
     setSaved(false);
 
     if (!nextStudent || prevStudent.id === nextStudent.id) return;
