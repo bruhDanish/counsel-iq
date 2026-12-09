@@ -1,0 +1,367 @@
+rules_version = '2';
+
+// =============================================================================
+// Assumed Data Model (CounselIQ — Cloud Firestore)
+// =============================================================================
+//
+// All user workspace data is strictly isolated under /users/{userId}.
+// No public or cross-user read/write access is permitted anywhere.
+//
+// 1. Collection: users
+//    Document ID: {userId} (must match request.auth.uid)
+//    Fields:
+//      - uid: string (required, immutable, == userId)
+//      - email: string (required, 0..320 chars; empty or valid email format)
+//      - displayName: string (required, 1..120 chars)
+//      - photoURL: string (required, 0..2048 chars; empty or http(s) URL)
+//      - lastLoginAt: timestamp (required)
+//      - initializedAt: timestamp (optional on initial profile creation, set on seed/reset)
+//      - schemaVersion: int (optional on initial profile creation, 1..100)
+//
+// 2. Subcollection: users/{userId}/students
+//    Document ID: {studentId}
+//    Fields:
+//      - id: string (required, immutable, == studentId, 1..100 chars)
+//      - profileCategory: string (optional, 'existing' | 'lead')
+//      - name: string (required, 1..120 chars)
+//      - parentName: string (required, 0..120 chars)
+//      - phone: string (required, 0..40 chars)
+//      - email: string (required, 0..254 chars; may be '—' when omitted in UI)
+//      - preferredCourse: string (required, 1..150 chars)
+//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR')
+//      - assignedCounselor: string (required, 1..120 chars)
+//      - leadStatus: string (required, 'Hot' | 'Warm' | 'Cold')
+//      - leadRationale: string (required, 0..1000 chars)
+//      - preferredLanguage: string (required, 1..80 chars)
+//      - studentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned')
+//      - parentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned' | 'Not Present')
+//      - preCallBrief: string (required, 0..3000 chars)
+//      - doNotPitch: list (required, max 25 items)
+//      - nextFollowUp: string (required, 0..200 chars)
+//      - atRiskFlag: bool (required)
+//      - atRiskReason: string (required, 0..1000 chars)
+//
+// 3. Subcollection: users/{userId}/calls
+//    Document ID: {callId}
+//    Fields:
+//      - id: string (required, immutable, == callId, 1..100 chars)
+//      - studentId: string (required, immutable, 1..100 chars)
+//      - counselorName: string (required, 1..120 chars)
+//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR')
+//      - date: string (required, 1..60 chars)
+//      - durationSec: number (required, 0..86400)
+//      - source: string (required, 'Live Co-Pilot' | 'Uploaded Recording')
+//      - transcript: string (required, 0..100000 chars)
+//      - detectedLanguage: string (required, 1..100 chars)
+//      - summaryBullets: list (required, max 20 items)
+//      - studentInterests: list (required, max 30 items)
+//      - concernsAndObjections: list (required, max 30 items)
+//      - pendingQueries: list (required, max 30 items)
+//      - commitments: list (required, max 50 items)
+//      - leadTemperature: string (required, 'Hot' | 'Warm' | 'Cold')
+//      - leadRationale: string (required, 0..1000 chars)
+//      - studentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned')
+//      - parentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned' | 'Not Present')
+//      - talkToListenRatio: number (required, 0..100)
+//      - empathyScore: number (required, 0..100)
+//      - checklistCoveredCount: number (required, 0..50)
+//      - checklistTotalCount: number (required, 1..50)
+//      - followupRecommendations: map (required; keys: bestTimeToCall, openingTalkingPoints, avoidMentioning)
+//      - whatsappDraft: string (required, 0..4000 chars)
+//      - emailDraft: map (required; keys: subject, body)
+//      - atRiskFlag: bool (required)
+//      - atRiskReason: string (required, 0..1000 chars)
+//
+// 4. Subcollection: users/{userId}/knowledgeBase
+//    Document ID: {kbId}
+//    Fields:
+//      - id: string (required, immutable, == kbId, 1..100 chars)
+//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR' | 'All Campuses')
+//      - category: string (required, 'Fees' | 'Hostel' | 'Scholarships' | 'Placements' | 'Admissions' | 'Campus Life')
+//      - title: string (required, 1..200 chars)
+//      - content: string (required, 1..10000 chars)
+//      - updatedAt: string (required, 1..60 chars)
+//
+// 5. Singleton Document: users/{userId}/meta/notepad
+//    Fields:
+//      - content: string (required, 0..50000 chars)
+//      - updatedAt: timestamp (required)
+//
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // Helper Functions
+    // =========================================================================
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function uidUnchanged(userId) {
+      return request.resource.data.uid == request.auth.uid
+        && request.resource.data.uid == userId;
+    }
+
+    function uidNotModified() {
+      return !('uid' in request.resource.data)
+        || request.resource.data.uid == resource.data.uid;
+    }
+
+    function hasRequiredFields(data, fields) {
+      return data.keys().hasAll(fields);
+    }
+
+    function hasOnlyAllowedFields(data, fields) {
+      return data.keys().hasOnly(fields);
+    }
+
+    function areImmutableFieldsUnchanged(fields) {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(fields);
+    }
+
+    function isStringWithLength(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidEmail(email) {
+      return email is string
+        && email.matches("^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$");
+    }
+
+    function isValidUrl(url) {
+      return url is string
+        && (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    function isNumberInRange(val, minVal, maxVal) {
+      return val is number && val >= minVal && val <= maxVal;
+    }
+
+    function isValidCampus(campus) {
+      return campus in ['Pune', 'Bengaluru', 'Delhi NCR'];
+    }
+
+    function isValidLeadTemperature(temp) {
+      return temp in ['Hot', 'Warm', 'Cold'];
+    }
+
+    function isValidStudentSentiment(sentiment) {
+      return sentiment in ['Positive', 'Neutral', 'Hesitant', 'Concerned'];
+    }
+
+    function isValidParentSentiment(sentiment) {
+      return sentiment in ['Positive', 'Neutral', 'Hesitant', 'Concerned', 'Not Present'];
+    }
+
+    // =========================================================================
+    // Domain Validators (Used in BOTH create and update)
+    // =========================================================================
+
+    function isValidUserProfile(data, userId) {
+      let requiredFields = ['uid', 'email', 'displayName', 'photoURL', 'lastLoginAt'];
+      let allowedFields = ['uid', 'email', 'displayName', 'photoURL', 'lastLoginAt', 'initializedAt', 'schemaVersion'];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
+        && data.uid is string
+        && data.uid == userId
+        && isStringWithLength(data.email, 0, 320)
+        && (data.email.size() == 0 || isValidEmail(data.email))
+        && isStringWithLength(data.displayName, 1, 120)
+        && isStringWithLength(data.photoURL, 0, 2048)
+        && (data.photoURL.size() == 0 || isValidUrl(data.photoURL))
+        && data.lastLoginAt is timestamp
+        && (!('initializedAt' in data) || data.initializedAt is timestamp)
+        && (!('schemaVersion' in data) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100));
+    }
+
+    function isValidStudent(data, studentId) {
+      let requiredFields = [
+        'id', 'name', 'parentName', 'phone', 'email', 'preferredCourse',
+        'campus', 'assignedCounselor', 'leadStatus', 'leadRationale',
+        'preferredLanguage', 'studentSentiment', 'parentSentiment',
+        'preCallBrief', 'doNotPitch', 'nextFollowUp', 'atRiskFlag', 'atRiskReason'
+      ];
+      let allowedFields = [
+        'id', 'profileCategory', 'name', 'parentName', 'phone', 'email', 'preferredCourse',
+        'campus', 'assignedCounselor', 'leadStatus', 'leadRationale',
+        'preferredLanguage', 'studentSentiment', 'parentSentiment',
+        'preCallBrief', 'doNotPitch', 'nextFollowUp', 'atRiskFlag', 'atRiskReason'
+      ];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
+        && isStringWithLength(data.id, 1, 100)
+        && data.id == studentId
+        && (!('profileCategory' in data) || data.profileCategory in ['existing', 'lead'])
+        && isStringWithLength(data.name, 1, 120)
+        && isStringWithLength(data.parentName, 0, 120)
+        && isStringWithLength(data.phone, 0, 40)
+        && isStringWithLength(data.email, 0, 254)
+        && isStringWithLength(data.preferredCourse, 1, 150)
+        && isValidCampus(data.campus)
+        && isStringWithLength(data.assignedCounselor, 1, 120)
+        && isValidLeadTemperature(data.leadStatus)
+        && isStringWithLength(data.leadRationale, 0, 1000)
+        && isStringWithLength(data.preferredLanguage, 1, 80)
+        && isValidStudentSentiment(data.studentSentiment)
+        && isValidParentSentiment(data.parentSentiment)
+        && isStringWithLength(data.preCallBrief, 0, 3000)
+        && isValidList(data.doNotPitch, 25)
+        && isStringWithLength(data.nextFollowUp, 0, 200)
+        && data.atRiskFlag is bool
+        && isStringWithLength(data.atRiskReason, 0, 1000);
+    }
+
+    function isValidFollowupRecommendations(fr) {
+      let keys = ['bestTimeToCall', 'openingTalkingPoints', 'avoidMentioning'];
+      return fr is map
+        && hasRequiredFields(fr, keys)
+        && hasOnlyAllowedFields(fr, keys)
+        && isStringWithLength(fr.bestTimeToCall, 0, 300)
+        && isValidList(fr.openingTalkingPoints, 20)
+        && isValidList(fr.avoidMentioning, 20);
+    }
+
+    function isValidEmailDraft(ed) {
+      let keys = ['subject', 'body'];
+      return ed is map
+        && hasRequiredFields(ed, keys)
+        && hasOnlyAllowedFields(ed, keys)
+        && isStringWithLength(ed.subject, 0, 300)
+        && isStringWithLength(ed.body, 0, 10000);
+    }
+
+    function isValidCallRecord(data, callId) {
+      let fields = [
+        'id', 'studentId', 'counselorName', 'campus', 'date', 'durationSec',
+        'source', 'transcript', 'detectedLanguage', 'summaryBullets',
+        'studentInterests', 'concernsAndObjections', 'pendingQueries', 'commitments',
+        'leadTemperature', 'leadRationale', 'studentSentiment', 'parentSentiment',
+        'talkToListenRatio', 'empathyScore', 'checklistCoveredCount', 'checklistTotalCount',
+        'followupRecommendations', 'whatsappDraft', 'emailDraft',
+        'atRiskFlag', 'atRiskReason'
+      ];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isStringWithLength(data.id, 1, 100)
+        && data.id == callId
+        && isStringWithLength(data.studentId, 1, 100)
+        && isStringWithLength(data.counselorName, 1, 120)
+        && isValidCampus(data.campus)
+        && isStringWithLength(data.date, 1, 60)
+        && isNumberInRange(data.durationSec, 0, 86400)
+        && data.source in ['Live Co-Pilot', 'Uploaded Recording']
+        && isStringWithLength(data.transcript, 0, 100000)
+        && isStringWithLength(data.detectedLanguage, 1, 100)
+        && isValidList(data.summaryBullets, 20)
+        && isValidList(data.studentInterests, 30)
+        && isValidList(data.concernsAndObjections, 30)
+        && isValidList(data.pendingQueries, 30)
+        && isValidList(data.commitments, 50)
+        && isValidLeadTemperature(data.leadTemperature)
+        && isStringWithLength(data.leadRationale, 0, 1000)
+        && isValidStudentSentiment(data.studentSentiment)
+        && isValidParentSentiment(data.parentSentiment)
+        && isNumberInRange(data.talkToListenRatio, 0, 100)
+        && isNumberInRange(data.empathyScore, 0, 100)
+        && isNumberInRange(data.checklistCoveredCount, 0, 50)
+        && isNumberInRange(data.checklistTotalCount, 1, 50)
+        && isValidFollowupRecommendations(data.followupRecommendations)
+        && isStringWithLength(data.whatsappDraft, 0, 4000)
+        && isValidEmailDraft(data.emailDraft)
+        && data.atRiskFlag is bool
+        && isStringWithLength(data.atRiskReason, 0, 1000);
+    }
+
+    function isValidKnowledgeBaseItem(data, kbId) {
+      let fields = ['id', 'campus', 'category', 'title', 'content', 'updatedAt'];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isStringWithLength(data.id, 1, 100)
+        && data.id == kbId
+        && data.campus in ['Pune', 'Bengaluru', 'Delhi NCR', 'All Campuses']
+        && data.category in ['Fees', 'Hostel', 'Scholarships', 'Placements', 'Admissions', 'Campus Life']
+        && isStringWithLength(data.title, 1, 200)
+        && isStringWithLength(data.content, 1, 10000)
+        && isStringWithLength(data.updatedAt, 1, 60);
+    }
+
+    function isValidNotepad(data) {
+      let fields = ['content', 'updatedAt'];
+      return hasRequiredFields(data, fields)
+        && hasOnlyAllowedFields(data, fields)
+        && isStringWithLength(data.content, 0, 50000)
+        && data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // Collection Rules
+    // =========================================================================
+
+    match /users/{userId} {
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId)
+        && uidUnchanged(userId)
+        && isValidUserProfile(request.resource.data, userId);
+      allow update: if isOwner(userId)
+        && uidNotModified()
+        && areImmutableFieldsUnchanged(['uid'])
+        && isValidUserProfile(request.resource.data, userId);
+      allow delete: if isOwner(userId);
+
+      match /students/{studentId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidStudent(request.resource.data, studentId);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidStudent(request.resource.data, studentId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /calls/{callId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidCallRecord(request.resource.data, callId);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['id', 'studentId'])
+          && isValidCallRecord(request.resource.data, callId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /knowledgeBase/{kbId} {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidKnowledgeBaseItem(request.resource.data, kbId);
+        allow update: if isOwner(userId)
+          && areImmutableFieldsUnchanged(['id'])
+          && isValidKnowledgeBaseItem(request.resource.data, kbId);
+        allow delete: if isOwner(userId);
+      }
+
+      match /meta/notepad {
+        allow read: if isOwner(userId);
+        allow create: if isOwner(userId)
+          && isValidNotepad(request.resource.data);
+        allow update: if isOwner(userId)
+          && isValidNotepad(request.resource.data);
+        allow delete: if isOwner(userId);
+      }
+    }
+
+    // Default deny for all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

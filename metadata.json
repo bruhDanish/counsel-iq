@@ -1,0 +1,6 @@
+{
+  "name": "CounselIQ",
+  "description": "Real-time admissions call co-pilot, structured post-call analysis, follow-up recommendations, and multi-centre student success intelligence for counseling teams.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

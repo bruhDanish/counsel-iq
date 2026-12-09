@@ -1,0 +1,914 @@
+import { useEffect, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
+import gsap from 'gsap';
+import {
+  BarChart3,
+  Code2,
+  Database,
+  FileAudio,
+  Headphones,
+  Loader2,
+  LogOut,
+  Menu,
+  PhoneCall,
+  RotateCcw,
+  ShieldAlert,
+  Users,
+  X,
+} from 'lucide-react';
+import { auth, isFirebaseConfigured } from './lib/firebase';
+import {
+  initializeUserDatabase,
+  resetWorkspaceInDb,
+  saveCallAnalysisToDb,
+  saveKnowledgeItemToDb,
+  saveStudentToDb,
+  subscribeToUserWorkspace,
+  updateCallCommitmentsInDb,
+} from './services/firestoreDb';
+import AuthScreen from './components/AuthScreen';
+import type {
+  CallAnalysisResult,
+  CallRecord,
+  KnowledgeBaseItem,
+  StudentProfile,
+} from './types';
+import {
+  COUNSELORS,
+  INITIAL_CALLS,
+  INITIAL_KNOWLEDGE_BASE,
+  INITIAL_STUDENTS,
+  LIVE_DEMO_SCENARIOS,
+  MANDATORY_CHECKLIST,
+} from './data/seedData';
+import LiveCopilotView from './components/LiveCopilotView';
+import RecordingAnalyzerView from './components/RecordingAnalyzerView';
+import StudentDirectoryView from './components/StudentDirectoryView';
+import SuccessRadarView from './components/SuccessRadarView';
+import AnalyticsKnowledgeView from './components/AnalyticsKnowledgeView';
+import FastApiBlueprintView from './components/FastApiBlueprintView';
+import FloatingNotepad from './components/FloatingNotepad';
+import ThemeToggle from './components/ThemeToggle';
+
+type NavTab = 'copilot' | 'recording' | 'students' | 'radar' | 'analytics' | 'blueprint';
+
+const STORAGE_KEYS = {
+  students: 'counseliq_students_v1',
+  calls: 'counseliq_calls_v1',
+  kb: 'counseliq_kb_v1',
+};
+
+function loadStored<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+const NAV_GROUPS: Array<{
+  category: string;
+  items: Array<{
+    id: NavTab;
+    label: string;
+    breadcrumb: string;
+    icon: typeof Headphones;
+  }>;
+}> = [
+  {
+    category: 'WORKSPACE',
+    items: [
+      { id: 'copilot', label: 'Live Co-Pilot', breadcrumb: 'Live Co-Pilot', icon: Headphones },
+      { id: 'recording', label: 'Analyze Recording', breadcrumb: 'Recording Analyzer', icon: FileAudio },
+    ],
+  },
+  {
+    category: 'STUDENT MANAGEMENT',
+    items: [
+      { id: 'students', label: 'Student Profiles', breadcrumb: 'Student Profiles & Queue', icon: Users },
+      { id: 'radar', label: 'Success Radar', breadcrumb: 'Student Success Radar', icon: ShieldAlert },
+    ],
+  },
+  {
+    category: 'INTELLIGENCE',
+    items: [
+      { id: 'analytics', label: 'Centre Intelligence', breadcrumb: 'Multi-Centre Intelligence', icon: BarChart3 },
+      { id: 'blueprint', label: 'FastAPI Blueprint', breadcrumb: '24-Hour FastAPI Blueprint', icon: Code2 },
+    ],
+  },
+];
+
+const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<NavTab>('copilot');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [useLocalDemo, setUseLocalDemo] = useState<boolean>(false);
+  const [authTransitioning, setAuthTransitioning] = useState<boolean>(false);
+  const [dashboardEnteredFromAuth, setDashboardEnteredFromAuth] = useState<boolean>(false);
+  const wasOnAuthScreenRef = useRef<boolean>(false);
+  const dashboardRef = useRef<HTMLDivElement | null>(null);
+  const [dbInitialized, setDbInitialized] = useState<boolean>(false);
+  const [dbError, setDbError] = useState<string | null>(null);
+
+  const [students, setStudents] = useState<StudentProfile[]>(() =>
+    loadStored(STORAGE_KEYS.students, INITIAL_STUDENTS)
+  );
+  const [calls, setCalls] = useState<CallRecord[]>(() =>
+    loadStored(STORAGE_KEYS.calls, INITIAL_CALLS)
+  );
+  const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(() =>
+    loadStored(STORAGE_KEYS.kb, INITIAL_KNOWLEDGE_BASE)
+  );
+
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(
+    () => INITIAL_STUDENTS[0].id
+  );
+  const [activeCounselorName, setActiveCounselorName] = useState<string>(COUNSELORS[0].name);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !auth) {
+      setAuthLoading(false);
+      return;
+    }
+    const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      setAuthUser(firebaseUser);
+      setAuthLoading(false);
+      if (!firebaseUser) {
+        setDbInitialized(false);
+        setDbError(null);
+      } else if (firebaseUser.displayName) {
+        setActiveCounselorName(firebaseUser.displayName);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    if (!authLoading && !authUser && (!useLocalDemo || isFirebaseConfigured)) {
+      wasOnAuthScreenRef.current = true;
+    }
+  }, [authLoading, authUser, useLocalDemo]);
+
+  useEffect(() => {
+    if (!authUser) {
+      setAuthTransitioning(false);
+      setDashboardEnteredFromAuth(false);
+      return;
+    }
+    if (!wasOnAuthScreenRef.current) return;
+    wasOnAuthScreenRef.current = false;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    if (prefersReducedMotion) return;
+
+    setAuthTransitioning(true);
+    setDashboardEnteredFromAuth(true);
+    const timer = window.setTimeout(() => {
+      setAuthTransitioning(false);
+    }, 1650);
+    return () => window.clearTimeout(timer);
+  }, [authUser]);
+
+  useEffect(() => {
+    if (authLoading || authTransitioning || !dashboardEnteredFromAuth) return;
+    const el = dashboardRef.current;
+    if (!el) return;
+
+    const prefersReducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (prefersReducedMotion) {
+      setDashboardEnteredFromAuth(false);
+      return;
+    }
+
+    const ctx = gsap.context(() => {
+      gsap.fromTo(
+        el,
+        { opacity: 0 },
+        {
+          opacity: 1,
+          duration: 0.42,
+          ease: 'power2.out',
+          clearProps: 'opacity',
+          onComplete: () => setDashboardEnteredFromAuth(false),
+        }
+      );
+    });
+
+    return () => ctx.revert();
+  }, [authLoading, authTransitioning, dashboardEnteredFromAuth]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || !authUser) return;
+
+    let unsubWorkspace: (() => void) | null = null;
+    let cancelled = false;
+
+    const initAndSubscribe = async () => {
+      try {
+        setDbError(null);
+        await initializeUserDatabase(authUser);
+        if (cancelled) return;
+        setDbInitialized(true);
+
+        unsubWorkspace = subscribeToUserWorkspace(authUser.uid, {
+          onStudents: (rows) => {
+            if (rows.length > 0) {
+              setStudents(rows);
+              setSelectedStudentId((prev) =>
+                rows.some((s) => s.id === prev) ? prev : rows[0].id
+              );
+            }
+          },
+          onCalls: (rows) => setCalls(rows),
+          onKnowledgeBase: (rows) => {
+            if (rows.length > 0) setKnowledgeBase(rows);
+          },
+          onError: (err) => setDbError(err.message),
+        });
+      } catch (err) {
+        if (!cancelled) {
+          setDbError(err instanceof Error ? err.message : 'Failed to initialize Cloud Firestore.');
+        }
+      }
+    };
+
+    void initAndSubscribe();
+
+    return () => {
+      cancelled = true;
+      unsubWorkspace?.();
+    };
+  }, [authUser]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.students, JSON.stringify(students));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [students]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.calls, JSON.stringify(calls));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [calls]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.kb, JSON.stringify(knowledgeBase));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [knowledgeBase]);
+
+  const showToast = (msg: string) => {
+    setToastMessage(msg);
+    window.setTimeout(() => setToastMessage(null), 3200);
+  };
+
+  const handleSignOut = async () => {
+    if (!auth) return;
+    try {
+      await signOut(auth);
+      showToast('Signed out of CounselIQ.');
+    } catch {
+      showToast('Unable to sign out right now.');
+    }
+  };
+
+  const handleSaveCallAnalysis = (params: {
+    studentId: string;
+    transcript: string;
+    durationSec: number;
+    source: 'Live Co-Pilot' | 'Uploaded Recording';
+    analysis: CallAnalysisResult;
+    checklistCoveredCount: number;
+  }) => {
+    const targetStudent = students.find((s) => s.id === params.studentId);
+    if (!targetStudent) return;
+
+    const now = new Date();
+    const dateStamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(
+      now.getDate()
+    ).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(
+      now.getMinutes()
+    ).padStart(2, '0')}`;
+
+    const clampStr = (val: string | undefined, max: number, fallback = '') => {
+      const s = (val ?? fallback).trim();
+      return s.length > max ? s.slice(0, max) : s;
+    };
+    const normalizeTemp = (val: string): CallAnalysisResult['leadTemperature'] => {
+      const lower = (val || '').toLowerCase();
+      if (lower.includes('hot')) return 'Hot';
+      if (lower.includes('cold')) return 'Cold';
+      return 'Warm';
+    };
+    const normalizeStudentSent = (val: string): CallAnalysisResult['studentSentiment'] => {
+      const lower = (val || '').toLowerCase();
+      if (lower.includes('pos')) return 'Positive';
+      if (lower.includes('hes')) return 'Hesitant';
+      if (lower.includes('con')) return 'Concerned';
+      return 'Neutral';
+    };
+    const normalizeParentSent = (val: string): CallAnalysisResult['parentSentiment'] => {
+      const lower = (val || '').toLowerCase();
+      if (lower.includes('not')) return 'Not Present';
+      if (lower.includes('pos')) return 'Positive';
+      if (lower.includes('hes')) return 'Hesitant';
+      if (lower.includes('con')) return 'Concerned';
+      return 'Neutral';
+    };
+
+    const safeTemp = normalizeTemp(params.analysis.leadTemperature);
+    const safeStudentSent = normalizeStudentSent(params.analysis.studentSentiment);
+    const safeParentSent = normalizeParentSent(params.analysis.parentSentiment);
+    const safeCounselor = clampStr(activeCounselorName, 120, 'Admissions Counselor') || 'Admissions Counselor';
+    const safeLang = clampStr(params.analysis.detectedLanguage, 100, 'English') || 'English';
+    const safeRationale = clampStr(params.analysis.leadRationale, 1000);
+    const safeAtRiskReason = clampStr(params.analysis.atRiskReason, 1000);
+    const safeBestTime = clampStr(params.analysis.followupRecommendations.bestTimeToCall, 200, targetStudent.nextFollowUp);
+
+    const newCall: CallRecord = {
+      id: `CALL-${Date.now()}`,
+      studentId: targetStudent.id,
+      counselorName: safeCounselor,
+      campus: targetStudent.campus,
+      date: dateStamp,
+      durationSec: Math.min(86400, Math.max(0, Math.round(params.durationSec))),
+      source: params.source,
+      transcript: clampStr(params.transcript, 100000),
+      detectedLanguage: safeLang,
+      summaryBullets: params.analysis.summaryBullets.slice(0, 20),
+      studentInterests: params.analysis.studentInterests.slice(0, 30),
+      concernsAndObjections: params.analysis.concernsAndObjections.slice(0, 30),
+      pendingQueries: params.analysis.pendingQueries.slice(0, 30),
+      commitments: params.analysis.commitmentsMade.slice(0, 50).map((cm, idx) => ({
+        id: `CMT-${Date.now()}-${idx}`,
+        owner: cm.owner,
+        promise: cm.promise,
+        deadline: cm.deadline,
+        status: 'Pending',
+        createdAt: dateStamp,
+      })),
+      leadTemperature: safeTemp,
+      leadRationale: safeRationale,
+      studentSentiment: safeStudentSent,
+      parentSentiment: safeParentSent,
+      talkToListenRatio: Math.min(100, Math.max(0, Math.round(params.analysis.talkToListenRatio))),
+      empathyScore: Math.min(100, Math.max(0, Math.round(params.analysis.empathyScore))),
+      checklistCoveredCount: Math.min(50, Math.max(0, params.checklistCoveredCount)),
+      checklistTotalCount: Math.max(1, MANDATORY_CHECKLIST.length),
+      followupRecommendations: {
+        bestTimeToCall: clampStr(params.analysis.followupRecommendations.bestTimeToCall, 300),
+        openingTalkingPoints: params.analysis.followupRecommendations.openingTalkingPoints.slice(0, 20),
+        avoidMentioning: params.analysis.followupRecommendations.avoidMentioning.slice(0, 20),
+      },
+      whatsappDraft: clampStr(params.analysis.whatsappDraft, 4000),
+      emailDraft: {
+        subject: clampStr(params.analysis.emailDraft.subject, 300),
+        body: clampStr(params.analysis.emailDraft.body, 10000),
+      },
+      atRiskFlag: Boolean(params.analysis.atRiskFlag),
+      atRiskReason: safeAtRiskReason,
+    };
+
+    const updatedStudent: StudentProfile = {
+      ...targetStudent,
+      leadStatus: safeTemp,
+      leadRationale: safeRationale,
+      preferredLanguage: clampStr(safeLang, 80, targetStudent.preferredLanguage) || targetStudent.preferredLanguage,
+      studentSentiment: safeStudentSent,
+      parentSentiment: safeParentSent,
+      preCallBrief: clampStr(params.analysis.summaryBullets.slice(0, 2).join(' '), 3000),
+      doNotPitch:
+        params.analysis.followupRecommendations.avoidMentioning.length > 0
+          ? params.analysis.followupRecommendations.avoidMentioning.slice(0, 25)
+          : targetStudent.doNotPitch,
+      nextFollowUp: safeBestTime,
+      atRiskFlag: Boolean(params.analysis.atRiskFlag),
+      atRiskReason: safeAtRiskReason,
+    };
+
+    setCalls((prev) => [newCall, ...prev]);
+
+    // Sync latest intelligence directly onto the Student Profile
+    setStudents((prev) =>
+      prev.map((st) => (st.id === targetStudent.id ? updatedStudent : st))
+    );
+
+    if (authUser) {
+      void saveCallAnalysisToDb(authUser.uid, newCall, updatedStudent).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to sync call analysis to Firestore.');
+      });
+    }
+
+    showToast(`Saved structured call remarks to ${targetStudent.name}'s profile.`);
+  };
+
+  const handleToggleCommitmentStatus = (callId: string, commitmentId: string) => {
+    let updatedCommitments: CallRecord['commitments'] | null = null;
+    setCalls((prev) =>
+      prev.map((call) => {
+        if (call.id !== callId) return call;
+        updatedCommitments = call.commitments.map((cm) => {
+          if (cm.id !== commitmentId) return cm;
+          return {
+            ...cm,
+            status: cm.status === 'Completed' ? 'Pending' : 'Completed',
+          };
+        });
+        return {
+          ...call,
+          commitments: updatedCommitments,
+        };
+      })
+    );
+
+    if (authUser && updatedCommitments) {
+      void updateCallCommitmentsInDb(authUser.uid, callId, updatedCommitments).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to update commitment in Firestore.');
+      });
+    }
+  };
+
+  const handleAddKnowledgeItem = (item: Omit<KnowledgeBaseItem, 'id' | 'updatedAt'>) => {
+    const today = new Date().toISOString().slice(0, 10);
+    const nextId = `KB-${String(knowledgeBase.length + 1).padStart(2, '0')}`;
+    const newItem: KnowledgeBaseItem = { ...item, id: nextId, updatedAt: today };
+    setKnowledgeBase((prev) => [newItem, ...prev]);
+    if (authUser) {
+      void saveKnowledgeItemToDb(authUser.uid, newItem).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to save knowledge item to Firestore.');
+      });
+    }
+    showToast(`Added "${item.title}" to the Live Co-Pilot Knowledge Base.`);
+  };
+
+  const handleAddStudent = (studentData: Omit<StudentProfile, 'id'>) => {
+    const numericIds = students
+      .map((s) => Number.parseInt(s.id.replace(/\D+/g, ''), 10))
+      .filter((n) => !Number.isNaN(n));
+    const nextNum = numericIds.length > 0 ? Math.max(...numericIds) + 1 : 101;
+    const newStudent: StudentProfile = {
+      ...studentData,
+      id: `STU-${nextNum}`,
+    };
+    setStudents((prev) => [newStudent, ...prev]);
+    setSelectedStudentId(newStudent.id);
+    if (authUser) {
+      void saveStudentToDb(authUser.uid, newStudent).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to save student to Firestore.');
+      });
+    }
+    const label = newStudent.profileCategory === 'lead' ? 'new enquiry/lead' : 'existing student';
+    showToast(`Added ${newStudent.name} as ${label}.`);
+  };
+
+  const handleResetDemoData = () => {
+    setStudents(INITIAL_STUDENTS);
+    setCalls(INITIAL_CALLS);
+    setKnowledgeBase(INITIAL_KNOWLEDGE_BASE);
+    setSelectedStudentId(INITIAL_STUDENTS[0].id);
+    localStorage.removeItem(STORAGE_KEYS.students);
+    localStorage.removeItem(STORAGE_KEYS.calls);
+    localStorage.removeItem(STORAGE_KEYS.kb);
+    if (authUser) {
+      void resetWorkspaceInDb(authUser.uid).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to reset Firestore workspace.');
+      });
+    }
+    showToast('Reset workspace to initial multi-campus seed records.');
+  };
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen bg-[var(--bg-main)] flex items-center justify-center p-6">
+        <div className="ciq-card px-6 py-5 flex items-center gap-3 text-sm text-[var(--text-primary)]">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+          <span>Connecting to Firebase Authentication &amp; Cloud Firestore...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if ((!authUser && (!useLocalDemo || isFirebaseConfigured)) || authTransitioning) {
+    return (
+      <AuthScreen
+        onContinueLocalDemo={!isFirebaseConfigured ? () => setUseLocalDemo(true) : undefined}
+        isTransitioning={authTransitioning}
+      />
+    );
+  }
+
+  const currentNav = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? ALL_NAV_ITEMS[0];
+  const activeCounselor =
+    COUNSELORS.find((c) => c.name === activeCounselorName) ?? COUNSELORS[0];
+  const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
+
+  const overdueCommitmentsCount = calls.reduce(
+    (sum, c) => sum + c.commitments.filter((cm) => cm.status === 'Overdue').length,
+    0
+  );
+
+  const renderSidebarContent = (isMobile = false) => (
+    <>
+      <nav className="flex-1 px-3 py-5 space-y-6 overflow-y-auto" aria-label="Primary navigation">
+        {NAV_GROUPS.map((group) => (
+          <div key={group.category} className="space-y-1.5">
+            <div className="px-3 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--text-muted)]">
+              {group.category}
+            </div>
+            <div className="space-y-1">
+              {group.items.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      if (isMobile) setMobileMenuOpen(false);
+                    }}
+                    className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[8px] font-mono text-[13px] transition-colors whitespace-nowrap ${
+                      isActive
+                        ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-bold border border-[var(--border-primary)] shadow-[var(--shadow-subtle)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] font-normal border border-transparent'
+                    }`}
+                  >
+                    {isActive && (
+                      <span
+                        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full bg-[var(--btn-primary-bg)]"
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span className={`flex items-center gap-2.5 min-w-0 ${isActive ? 'pl-1.5' : ''}`}>
+                      <Icon className="w-[18px] h-[18px] shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {item.id === 'radar' && overdueCommitmentsCount > 0 && (
+                      <span
+                        className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded"
+                        style={{
+                          backgroundColor: 'var(--status-danger-bg)',
+                          color: 'var(--status-danger-text)',
+                        }}
+                      >
+                        {overdueCommitmentsCount}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </nav>
+
+      {/* Counselor Switcher, Firebase Account & Session Controls */}
+      <div className="p-4 border-t border-[var(--border-primary)] space-y-3">
+        {authUser ? (
+          <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-card)] border border-[var(--border-primary)] space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                {authUser.displayName || authUser.email}
+              </span>
+              <span
+                className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                style={
+                  dbInitialized
+                    ? {
+                        backgroundColor: 'var(--status-success-bg)',
+                        borderColor: 'var(--status-success-border)',
+                        color: 'var(--status-success-text)',
+                      }
+                    : {
+                        backgroundColor: 'var(--status-warning-bg)',
+                        borderColor: 'var(--status-warning-border)',
+                        color: 'var(--status-warning-text)',
+                      }
+                }
+              >
+                <Database className="w-2.5 h-2.5" />
+                {dbInitialized ? 'Synced' : 'Init'}
+              </span>
+            </div>
+            {authUser.email && (
+              <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                {authUser.email}
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            className="px-3 py-2 rounded-[8px] border text-[11px] flex items-center justify-between gap-2"
+            style={{
+              backgroundColor: 'var(--status-warning-bg)',
+              borderColor: 'var(--status-warning-border)',
+              color: 'var(--status-warning-text)',
+            }}
+          >
+            <span className="font-mono">Offline Demo</span>
+            <button
+              type="button"
+              onClick={() => setUseLocalDemo(false)}
+              className="font-mono font-bold underline"
+            >
+              Setup
+            </button>
+          </div>
+        )}
+
+        <div className="flex items-center gap-2.5">
+          <span
+            className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${activeCounselor.avatarBg}`}
+          >
+            {activeCounselor.initials}
+          </span>
+          <div className="min-w-0 flex-1">
+            <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
+              Active counselor
+            </label>
+            <select
+              id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
+              value={activeCounselorName}
+              onChange={(e) => setActiveCounselorName(e.target.value)}
+              className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
+            >
+              {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
+                <option value={activeCounselorName}>{activeCounselorName}</option>
+              )}
+              {COUNSELORS.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {c.name}
+                </option>
+              ))}
+            </select>
+            <div className="text-[11px] text-[var(--text-secondary)] truncate">
+              {activeCounselor.role} · {activeCounselor.campus}
+            </div>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              handleResetDemoData();
+              if (isMobile) setMobileMenuOpen(false);
+            }}
+            className="ciq-btn-secondary flex-1 !min-h-[34px] !px-2.5 !text-[11px]"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            Reset Demo
+          </button>
+          {authUser && (
+            <button
+              type="button"
+              onClick={() => {
+                if (isMobile) setMobileMenuOpen(false);
+                void handleSignOut();
+              }}
+              title="Sign out"
+              aria-label="Sign out"
+              className="ciq-btn-secondary !min-h-[34px] !px-2.5"
+              style={{
+                color: 'var(--status-danger-text)',
+                borderColor: 'var(--status-danger-border)',
+              }}
+            >
+              <LogOut className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+    </>
+  );
+
+  return (
+    <div
+      ref={dashboardRef}
+      className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex"
+    >
+      {/* Desktop Sidebar Navigation (256px fixed) */}
+      <aside className="hidden lg:flex lg:flex-col lg:w-[256px] lg:fixed lg:inset-y-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-primary)] z-20">
+        <div className="h-[64px] px-5 flex items-center justify-between border-b border-[var(--border-primary)]">
+          <button
+            type="button"
+            onClick={() => setActiveTab('copilot')}
+            className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap"
+          >
+            CounselIQ
+          </button>
+          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-primary)]">
+            AI
+          </span>
+        </div>
+        {renderSidebarContent(false)}
+      </aside>
+
+      {/* Mobile Navigation Drawer */}
+      {mobileMenuOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div
+            className="fixed inset-0 bg-black/45"
+            onClick={() => setMobileMenuOpen(false)}
+          />
+          <aside className="relative w-[264px] max-w-[82vw] bg-[var(--bg-sidebar)] h-full border-r border-[var(--border-primary)] flex flex-col z-50">
+            <div className="h-[64px] px-5 flex items-center justify-between border-b border-[var(--border-primary)]">
+              <span className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)]">
+                CounselIQ
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(false)}
+                aria-label="Close navigation menu"
+                className="ciq-btn-ghost !px-2"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {renderSidebarContent(true)}
+          </aside>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <div className="flex-1 lg:pl-[256px] flex flex-col min-w-0">
+        {/* Top Header */}
+        <header className="h-[64px] bg-[var(--bg-header)] border-b border-[var(--border-primary)] px-5 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-10">
+          <div className="flex items-center gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setMobileMenuOpen(true)}
+              aria-label="Open navigation menu"
+              className="lg:hidden ciq-btn-ghost !px-2 -ml-2"
+            >
+              <Menu className="w-5 h-5" />
+            </button>
+            <div className="flex items-center gap-2 font-mono text-[12px] min-w-0">
+              <span className="text-[var(--text-muted)] hidden sm:inline">
+                Admissions Workspace
+              </span>
+              <span className="text-[var(--text-muted)] hidden sm:inline" aria-hidden="true">
+                /
+              </span>
+              <h1 className="font-mono text-[14px] sm:text-[15px] font-bold text-[var(--text-primary)] truncate">
+                {currentNav.breadcrumb}
+              </h1>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5 shrink-0">
+            <ThemeToggle />
+            {activeTab !== 'recording' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('recording')}
+                className="hidden sm:inline-flex ciq-btn-secondary"
+              >
+                <FileAudio className="w-4 h-4 shrink-0" />
+                Upload Recording
+              </button>
+            )}
+            {activeTab !== 'copilot' && (
+              <button
+                type="button"
+                onClick={() => setActiveTab('copilot')}
+                className="ciq-btn-primary"
+              >
+                <PhoneCall className="w-4 h-4 shrink-0" />
+                Open Live Co-Pilot
+              </button>
+            )}
+          </div>
+        </header>
+
+        {/* Feedback Toast */}
+        {toastMessage && (
+          <div
+            className="fixed top-[76px] right-6 z-50 px-4 py-3 rounded-[8px] font-mono text-xs font-bold shadow-[var(--shadow-elevated)]"
+            style={{
+              backgroundColor: 'var(--btn-primary-bg)',
+              color: 'var(--btn-primary-text)',
+            }}
+          >
+            {toastMessage}
+          </div>
+        )}
+
+        {dbError && (
+          <div
+            className="mx-5 lg:mx-8 mt-4 px-4 py-2.5 rounded-[8px] border text-xs flex items-center justify-between gap-2"
+            style={{
+              backgroundColor: 'var(--status-danger-bg)',
+              borderColor: 'var(--status-danger-border)',
+              color: 'var(--status-danger-text)',
+            }}
+          >
+            <span>Firestore sync notice: {dbError}</span>
+            <button
+              type="button"
+              onClick={() => setDbError(null)}
+              className="font-mono font-bold underline shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
+        {/* Main Viewport Container */}
+        <main className="flex-1 px-5 lg:px-8 py-6 max-w-[1360px] w-full mx-auto">
+          {activeTab === 'copilot' && (
+            <LiveCopilotView
+              students={students}
+              selectedStudentId={selectedStudentId}
+              onSelectStudent={setSelectedStudentId}
+              counselorName={activeCounselorName}
+              knowledgeBase={knowledgeBase}
+              checklist={MANDATORY_CHECKLIST}
+              scenarios={LIVE_DEMO_SCENARIOS}
+              onViewStudentProfile={(studentId) => {
+                setSelectedStudentId(studentId);
+                setActiveTab('students');
+              }}
+              onSaveCallAnalysis={handleSaveCallAnalysis}
+            />
+          )}
+
+          {activeTab === 'recording' && (
+            <RecordingAnalyzerView
+              students={students}
+              counselorName={activeCounselorName}
+              knowledgeBase={knowledgeBase}
+              onViewStudentProfile={(studentId) => {
+                setSelectedStudentId(studentId);
+                setActiveTab('students');
+              }}
+              onSaveCallAnalysis={handleSaveCallAnalysis}
+            />
+          )}
+
+          {activeTab === 'students' && (
+            <StudentDirectoryView
+              students={students}
+              calls={calls}
+              counselors={COUNSELORS}
+              selectedStudentId={selectedStudentId}
+              onSelectStudent={setSelectedStudentId}
+              onAddStudent={handleAddStudent}
+              onStartLiveCallForStudent={(studentId) => {
+                setSelectedStudentId(studentId);
+                setActiveTab('copilot');
+              }}
+              onToggleCommitmentStatus={handleToggleCommitmentStatus}
+            />
+          )}
+
+          {activeTab === 'radar' && (
+            <SuccessRadarView
+              students={students}
+              calls={calls}
+              counselors={COUNSELORS}
+              onToggleCommitmentStatus={handleToggleCommitmentStatus}
+              onOpenStudentDossier={(studentId) => {
+                setSelectedStudentId(studentId);
+                setActiveTab('students');
+              }}
+            />
+          )}
+
+          {activeTab === 'analytics' && (
+            <AnalyticsKnowledgeView
+              students={students}
+              calls={calls}
+              knowledgeBase={knowledgeBase}
+              onAddKnowledgeItem={handleAddKnowledgeItem}
+            />
+          )}
+
+          {activeTab === 'blueprint' && <FastApiBlueprintView />}
+        </main>
+      </div>
+
+      {/* Persistent Hovering Quick Notepad across all tabs */}
+      <FloatingNotepad activeStudentName={selectedStudent?.name} userId={authUser?.uid ?? null} />
+    </div>
+  );
+}
