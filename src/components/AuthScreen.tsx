@@ -44,8 +44,16 @@ function formatFirebaseAuthError(err: unknown): string {
       return 'Please enter a valid email address.';
     case 'auth/popup-closed-by-user':
       return 'Google sign-in popup was closed before completing sign-in.';
+    case 'auth/popup-blocked':
+      return 'Sign-in popup was blocked by your browser. Please allow popups for this site and retry.';
+    case 'auth/unauthorized-domain':
+      return 'This domain is not authorized in Firebase Authentication Console yet.';
     case 'auth/operation-not-allowed':
       return 'This sign-in method is not enabled in Firebase Authentication Console yet.';
+    case 'auth/network-request-failed':
+      return 'Network request failed while contacting Firebase Authentication. Check your connection and retry.';
+    case 'auth/internal-error':
+      return 'Firebase authentication encountered an internal initialization error. Refresh the page or check browser extensions/Authorized Domains.';
     default:
       return err instanceof Error ? err.message : 'Authentication failed. Please try again.';
   }
