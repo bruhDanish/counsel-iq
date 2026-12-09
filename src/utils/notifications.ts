@@ -71,6 +71,12 @@ function istDayIndex(date: Date): number {
   return Math.floor(Date.UTC(p.year, p.month, p.day) / 86_400_000);
 }
 
+function clampStr(raw: string, maxLen: number, fallback = ''): string {
+  const s = (raw || fallback).trim();
+  if (!s) return fallback;
+  return s.length > maxLen ? s.slice(0, maxLen) : s;
+}
+
 function slugifyIdPart(raw: string): string {
   return raw
     .toLowerCase()
@@ -277,18 +283,18 @@ export function deriveEligibleNotifications(params: {
             : 'medium';
 
         items.push({
-          notificationId: `followup__${student.id}__${slugifyIdPart(student.nextFollowUp)}`,
+          notificationId: clampStr(`followup__${student.id}__${slugifyIdPart(student.nextFollowUp)}`, 160),
           userId,
-          studentId: student.id,
-          studentName: student.name,
-          relatedTaskId: `nextFollowUp:${slugifyIdPart(student.nextFollowUp)}`,
+          studentId: clampStr(student.id, 100),
+          studentName: clampStr(student.name, 120, 'Student'),
+          relatedTaskId: clampStr(`nextFollowUp:${slugifyIdPart(student.nextFollowUp)}`, 160),
           type: isOverdue ? 'overdue' : 'followup',
-          title,
-          description: `Follow up on ${student.preferredCourse} (${student.campus}) — ${student.nextFollowUp}.`,
-          dueAt: parsedFollowUp ? parsedFollowUp.toISOString() : nowIso,
-          dueLabel: parsedFollowUp ? formatIstDueLabel(parsedFollowUp) : student.nextFollowUp,
+          title: clampStr(title, 160),
+          description: clampStr(`Follow up on ${student.preferredCourse} (${student.campus}) — ${student.nextFollowUp}.`, 500),
+          dueAt: clampStr(parsedFollowUp ? parsedFollowUp.toISOString() : nowIso, 60),
+          dueLabel: clampStr(parsedFollowUp ? formatIstDueLabel(parsedFollowUp) : student.nextFollowUp, 120),
           bucket,
-          createdAt: nowIso,
+          createdAt: clampStr(nowIso, 60),
           readAt: null,
           status: 'unread',
           priority,
@@ -308,22 +314,22 @@ export function deriveEligibleNotifications(params: {
           const isUrgentWindow = !isOverdue && hoursUntil <= settings.urgentDeadlineHoursBefore;
           const bucket = classifyBucket(parsedDeadline, now, isOverdue);
           items.push({
-            notificationId: `deadline__${student.id}__${slugifyIdPart(student.applicationDeadline)}`,
+            notificationId: clampStr(`deadline__${student.id}__${slugifyIdPart(student.applicationDeadline)}`, 160),
             userId,
-            studentId: student.id,
-            studentName: student.name,
-            relatedTaskId: `applicationDeadline:${slugifyIdPart(student.applicationDeadline)}`,
+            studentId: clampStr(student.id, 100),
+            studentName: clampStr(student.name, 120, 'Student'),
+            relatedTaskId: clampStr(`applicationDeadline:${slugifyIdPart(student.applicationDeadline)}`, 160),
             type: isOverdue ? 'overdue' : 'deadline',
             title: isOverdue
               ? 'APPLICATION DEADLINE PASSED'
               : isUrgentWindow
                 ? 'APPLICATION DEADLINE IN 24H'
                 : 'APPLICATION DEADLINE APPROACHING',
-            description: `${student.preferredCourse} (${student.campus}) admission deadline.`,
-            dueAt: parsedDeadline.toISOString(),
-            dueLabel: formatIstDueLabel(parsedDeadline, false),
+            description: clampStr(`${student.preferredCourse} (${student.campus}) admission deadline.`, 500),
+            dueAt: clampStr(parsedDeadline.toISOString(), 60),
+            dueLabel: clampStr(formatIstDueLabel(parsedDeadline, false), 120),
             bucket,
-            createdAt: nowIso,
+            createdAt: clampStr(nowIso, 60),
             readAt: null,
             status: 'unread',
             priority: isOverdue || isUrgentWindow ? 'urgent' : 'high',
@@ -336,18 +342,18 @@ export function deriveEligibleNotifications(params: {
     // Important pending escalation tasks already represented by atRiskFlag
     if (student.atRiskFlag && student.atRiskReason.trim()) {
       items.push({
-        notificationId: `task__${student.id}__at_risk`,
+        notificationId: clampStr(`task__${student.id}__at_risk`, 160),
         userId,
-        studentId: student.id,
-        studentName: student.name,
+        studentId: clampStr(student.id, 100),
+        studentName: clampStr(student.name, 120, 'Student'),
         relatedTaskId: 'atRiskEscalation',
         type: 'task',
         title: 'AT-RISK ESCALATION PENDING',
-        description: student.atRiskReason.trim(),
-        dueAt: nowIso,
+        description: clampStr(student.atRiskReason, 500, 'At-risk student requires attention.'),
+        dueAt: clampStr(nowIso, 60),
         dueLabel: 'Immediate intervention',
         bucket: 'today',
-        createdAt: nowIso,
+        createdAt: clampStr(nowIso, 60),
         readAt: null,
         status: 'unread',
         priority: 'urgent',
@@ -378,18 +384,18 @@ export function deriveEligibleNotifications(params: {
 
       const bucket = classifyBucket(parsedDeadline, now, isOverdue);
       items.push({
-        notificationId: `commitment__${call.id}__${cm.id}`,
+        notificationId: clampStr(`commitment__${call.id}__${cm.id}`, 160),
         userId,
-        studentId: student.id,
-        studentName: student.name,
-        relatedTaskId: cm.id,
+        studentId: clampStr(student.id, 100),
+        studentName: clampStr(student.name, 120, 'Student'),
+        relatedTaskId: clampStr(cm.id, 160, 'commitment'),
         type: isOverdue ? 'overdue' : 'task',
         title: isOverdue ? 'OVERDUE FOLLOW-UP' : 'PENDING ADMISSIONS TASK',
-        description: `${cm.owner} commitment: ${cm.promise}`,
-        dueAt: parsedDeadline ? parsedDeadline.toISOString() : '',
-        dueLabel: parsedDeadline ? formatIstDueLabel(parsedDeadline) : cm.deadline,
+        description: clampStr(`${cm.owner} commitment: ${cm.promise}`, 500, 'Pending counselor commitment.'),
+        dueAt: parsedDeadline ? clampStr(parsedDeadline.toISOString(), 60) : '',
+        dueLabel: clampStr(parsedDeadline ? formatIstDueLabel(parsedDeadline) : cm.deadline, 120),
         bucket,
-        createdAt: nowIso,
+        createdAt: clampStr(nowIso, 60),
         readAt: null,
         status: 'unread',
         priority: isOverdue ? 'urgent' : hoursUntil !== null && hoursUntil <= settings.followUpHoursBefore ? 'high' : 'medium',
@@ -420,22 +426,22 @@ export function deriveEligibleNotifications(params: {
     for (const student of matchingStudents) {
       const bucket = classifyBucket(extracted.date, now, isOverdue);
       items.push({
-        notificationId: `kb_deadline__${student.id}__${kb.id}__${slugifyIdPart(extracted.rawLabel)}`,
+        notificationId: clampStr(`kb_deadline__${student.id}__${kb.id}__${slugifyIdPart(extracted.rawLabel)}`, 160),
         userId,
-        studentId: student.id,
-        studentName: student.name,
-        relatedTaskId: kb.id,
+        studentId: clampStr(student.id, 100),
+        studentName: clampStr(student.name, 120, 'Student'),
+        relatedTaskId: clampStr(kb.id, 160, 'kb'),
         type: isOverdue ? 'overdue' : 'deadline',
         title: isOverdue
           ? 'APPLICATION DEADLINE PASSED'
           : isUrgent
             ? 'APPLICATION DEADLINE IN 24H'
             : 'APPLICATION DEADLINE APPROACHING',
-        description: `${kb.title} (${student.preferredCourse})`,
-        dueAt: extracted.date.toISOString(),
-        dueLabel: formatIstDueLabel(extracted.date, false),
+        description: clampStr(`${kb.title} (${student.preferredCourse})`, 500),
+        dueAt: clampStr(extracted.date.toISOString(), 60),
+        dueLabel: clampStr(formatIstDueLabel(extracted.date, false), 120),
         bucket,
-        createdAt: nowIso,
+        createdAt: clampStr(nowIso, 60),
         readAt: null,
         status: 'unread',
         priority: isOverdue || isUrgent ? 'urgent' : 'high',

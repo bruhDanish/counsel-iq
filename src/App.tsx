@@ -144,6 +144,8 @@ export default function App() {
   const wasOnAuthScreenRef = useRef<boolean>(false);
   const dashboardRef = useRef<HTMLDivElement | null>(null);
   const [dbInitialized, setDbInitialized] = useState<boolean>(false);
+  const [workspaceLoaded, setWorkspaceLoaded] = useState<boolean>(false);
+  const [notificationsLoaded, setNotificationsLoaded] = useState<boolean>(false);
   const [dbError, setDbError] = useState<string | null>(null);
 
   const [students, setStudents] = useState<StudentProfile[]>(() =>
@@ -179,6 +181,8 @@ export default function App() {
       setAuthLoading(false);
       if (!firebaseUser) {
         setDbInitialized(false);
+        setWorkspaceLoaded(false);
+        setNotificationsLoaded(false);
         setDbError(null);
       } else if (firebaseUser.displayName) {
         setActiveCounselorName(firebaseUser.displayName);
@@ -257,39 +261,64 @@ export default function App() {
     const initAndSubscribe = async () => {
       try {
         setDbError(null);
+        setWorkspaceLoaded(false);
+        setNotificationsLoaded(false);
         await initializeUserDatabase(authUser);
         if (cancelled) return;
         setDbInitialized(true);
 
+        let studentsReady = false;
+        let callsReady = false;
+        let kbReady = false;
+        const markWorkspaceReady = () => {
+          if (studentsReady && callsReady && kbReady) {
+            setWorkspaceLoaded(true);
+          }
+        };
+
         unsubWorkspace = subscribeToUserWorkspace(authUser.uid, {
           onStudents: (rows) => {
+            studentsReady = true;
             if (rows.length > 0) {
               setStudents(rows);
               setSelectedStudentId((prev) =>
                 rows.some((s) => s.id === prev) ? prev : rows[0].id
               );
             }
+            markWorkspaceReady();
           },
-          onCalls: (rows) => setCalls(rows),
+          onCalls: (rows) => {
+            callsReady = true;
+            setCalls(rows);
+            markWorkspaceReady();
+          },
           onKnowledgeBase: (rows) => {
+            kbReady = true;
             if (rows.length > 0) setKnowledgeBase(rows);
+            markWorkspaceReady();
           },
-          onError: (err) => setDbError(err.message),
+          onError: (err) => setDbError(`Workspace read: ${err.message}`),
         });
 
         unsubNotifications = subscribeToNotificationsInDb(
           authUser.uid,
-          (rows) => setStoredNotifications(rows),
-          (err) => setDbError(err.message)
+          (rows) => {
+            setStoredNotifications(rows);
+            setNotificationsLoaded(true);
+          },
+          (err) => setDbError(`Notifications read: ${err.message}`)
         );
 
         unsubNotifSettings = subscribeToNotificationSettingsInDb(
           authUser.uid,
-          (remoteSettings) => setNotificationSettings(remoteSettings)
+          (remoteSettings) => setNotificationSettings(remoteSettings),
+          (err) => setDbError(`Notification settings read: ${err.message}`)
         );
       } catch (err) {
         if (!cancelled) {
-          setDbError(err instanceof Error ? err.message : 'Failed to initialize Cloud Firestore.');
+          setDbError(
+            `Workspace init: ${err instanceof Error ? err.message : 'Failed to initialize Cloud Firestore.'}`
+          );
         }
       }
     };
@@ -374,7 +403,7 @@ export default function App() {
 
   // Sync only genuine diffs back to storage / Firestore (prevents duplicate creation & loops)
   useEffect(() => {
-    if (authUser && !dbInitialized) return;
+    if (authUser && (!dbInitialized || !workspaceLoaded || !notificationsLoaded)) return;
     if (notificationUpserts.length === 0 && notificationResolveIds.length === 0) return;
 
     setStoredNotifications((prev) => {
@@ -397,11 +426,11 @@ export default function App() {
     if (authUser) {
       void syncNotificationsInDb(authUser.uid, notificationUpserts, notificationResolveIds).catch(
         (err) => {
-          setDbError(err instanceof Error ? err.message : 'Failed to sync notifications.');
+          setDbError(`Notifications sync: ${err instanceof Error ? err.message : 'Failed to sync notifications.'}`);
         }
       );
     }
-  }, [authUser, dbInitialized, currentActorId, notificationUpserts, notificationResolveIds]);
+  }, [authUser, dbInitialized, workspaceLoaded, notificationsLoaded, currentActorId, notificationUpserts, notificationResolveIds]);
 
   const showToast = (msg: string) => {
     setToastMessage(msg);

@@ -87,13 +87,21 @@ async function seedInitialCollections(uid: string): Promise<void> {
 export async function initializeUserDatabase(user: User): Promise<void> {
   if (!db) return;
 
+  const safeDisplayName = (
+    user.displayName?.trim() ||
+    user.email?.split('@')[0]?.trim() ||
+    'Counselor'
+  ).slice(0, 120);
+  const safePhotoUrl =
+    user.photoURL && /^https?:\/\//i.test(user.photoURL) ? user.photoURL.slice(0, 2048) : '';
+
   await setDoc(
     userDocRef(user.uid),
     {
       uid: user.uid,
-      email: user.email ?? '',
-      displayName: user.displayName ?? user.email?.split('@')[0] ?? 'Counselor',
-      photoURL: user.photoURL ?? '',
+      email: (user.email ?? '').slice(0, 320),
+      displayName: safeDisplayName,
+      photoURL: safePhotoUrl,
       lastLoginAt: serverTimestamp(),
     },
     { merge: true }
@@ -360,25 +368,30 @@ export async function markAllNotificationsReadInDb(
 
 export function subscribeToNotificationSettingsInDb(
   uid: string,
-  onChange: (settings: NotificationSettings) => void
+  onChange: (settings: NotificationSettings) => void,
+  onError?: (err: Error) => void
 ): Unsubscribe {
   if (!db) return () => {};
-  return onSnapshot(notificationSettingsDocRef(uid), (snap) => {
-    if (snap.exists()) {
-      const data = snap.data() as Partial<NotificationSettings>;
-      if (
-        typeof data.followUpHoursBefore === 'number' &&
-        typeof data.deadlineDaysBefore === 'number' &&
-        typeof data.urgentDeadlineHoursBefore === 'number'
-      ) {
-        onChange({
-          followUpHoursBefore: data.followUpHoursBefore,
-          deadlineDaysBefore: data.deadlineDaysBefore,
-          urgentDeadlineHoursBefore: data.urgentDeadlineHoursBefore,
-        });
+  return onSnapshot(
+    notificationSettingsDocRef(uid),
+    (snap) => {
+      if (snap.exists()) {
+        const data = snap.data() as Partial<NotificationSettings>;
+        if (
+          typeof data.followUpHoursBefore === 'number' &&
+          typeof data.deadlineDaysBefore === 'number' &&
+          typeof data.urgentDeadlineHoursBefore === 'number'
+        ) {
+          onChange({
+            followUpHoursBefore: data.followUpHoursBefore,
+            deadlineDaysBefore: data.deadlineDaysBefore,
+            urgentDeadlineHoursBefore: data.urgentDeadlineHoursBefore,
+          });
+        }
       }
-    }
-  });
+    },
+    (err) => onError?.(err)
+  );
 }
 
 export async function saveNotificationSettingsInDb(
