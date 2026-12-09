@@ -84,6 +84,10 @@ async function generateContentWithFallback(params: GenerateParams) {
 const app = express();
 app.use(express.json({ limit: '25mb' }));
 
+app.get('/api/health', (_req: Request, res: Response) => {
+  res.json({ status: 'ok', service: 'counseliq' });
+});
+
 function formatApiError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   if (raw.includes('API_KEY_INVALID') || raw.includes('PERMISSION_DENIED') || !process.env.GEMINI_API_KEY) {
@@ -651,7 +655,8 @@ async function startServer() {
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(__dirname, 'dist');
+    const rootDir = path.basename(__dirname) === 'build' ? path.resolve(__dirname, '..') : __dirname;
+    const distPath = path.join(rootDir, 'dist');
     app.use(express.static(distPath));
     app.get('*', (_req, res) => {
       res.sendFile(path.join(distPath, 'index.html'));
