@@ -122,6 +122,17 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
 
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [isMobileSheet, setIsMobileSheet] = useState<boolean>(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  );
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 639px)');
+    const sync = () => setIsMobileSheet(mq.matches);
+    sync();
+    mq.addEventListener('change', sync);
+    return () => mq.removeEventListener('change', sync);
+  }, []);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const activeStudentIdRef = useRef<string>(studentId);
@@ -417,18 +428,24 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
     }
   };
 
-  const positionStyle = position
-    ? { left: `${position.x}px`, top: `${position.y}px` }
-    : { right: '20px', bottom: '20px' };
+  const positionStyle = isMobileSheet
+    ? undefined
+    : position
+      ? { left: `${position.x}px`, top: `${position.y}px` }
+      : { right: '20px', bottom: '20px' };
 
   const savedTimeText = formatSavedTime(lastSavedAt);
 
   if (!isOpen) {
     return (
-      <div ref={containerRef} style={positionStyle} className="fixed z-40">
+      <div
+        ref={containerRef}
+        style={position && !isMobileSheet ? positionStyle : { right: '16px', bottom: '16px' }}
+        className="fixed z-40"
+      >
         <button
           type="button"
-          onPointerDown={startDrag}
+          onPointerDown={isMobileSheet ? undefined : startDrag}
           onClick={() => {
             if (dragStateRef.current?.moved) {
               dragStateRef.current = null;
@@ -436,10 +453,10 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
             }
             setIsOpen(true);
           }}
-          aria-label="Open student notepad (drag to move)"
-          title="Click to open, drag to move"
+          aria-label="Open student notepad"
+          title={isMobileSheet ? 'Open student notepad' : 'Click to open, drag to move'}
           className={`ciq-card-elevated inline-flex items-center gap-2 px-3.5 py-2.5 !rounded-full font-mono text-[12px] font-bold text-[var(--text-primary)] hover:border-[var(--text-primary)] transition-colors select-none touch-none ${
-            isDragging ? 'cursor-grabbing' : 'cursor-grab'
+            isMobileSheet ? 'cursor-pointer' : isDragging ? 'cursor-grabbing' : 'cursor-grab'
           }`}
         >
           <span className="relative flex items-center justify-center w-5 h-5 rounded-full bg-[var(--bg-secondary)] text-[var(--text-primary)]">
@@ -467,14 +484,18 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
       ref={containerRef}
       style={positionStyle}
       aria-label="Student-wise floating notepad"
-      className="fixed z-40 w-[calc(100vw-2.5rem)] max-w-[360px] ciq-card-elevated overflow-hidden flex flex-col"
+      className={
+        isMobileSheet
+          ? 'fixed inset-x-0 bottom-0 z-40 w-full max-h-[82dvh] ciq-card-elevated !rounded-t-[14px] !rounded-b-none overflow-hidden flex flex-col'
+          : 'fixed z-40 w-[min(420px,calc(100vw-2rem))] lg:w-[360px] ciq-card-elevated overflow-hidden flex flex-col'
+      }
     >
       {/* Top Drag Header */}
       <div
-        onPointerDown={startDrag}
-        title="Drag to move notepad"
-        className={`px-3.5 py-2.5 bg-[var(--bg-secondary)] border-b border-[var(--border-primary)] flex items-center justify-between gap-2 select-none touch-none ${
-          isDragging ? 'cursor-grabbing' : 'cursor-grab'
+        onPointerDown={isMobileSheet ? undefined : startDrag}
+        title={isMobileSheet ? 'Student notepad' : 'Drag to move notepad'}
+        className={`px-3.5 py-2.5 bg-[var(--bg-secondary)] border-b border-[var(--border-primary)] flex items-center justify-between gap-2 select-none ${
+          isMobileSheet ? '' : `touch-none ${isDragging ? 'cursor-grabbing' : 'cursor-grab'}`
         }`}
       >
         <div className="flex items-center gap-2 min-w-0">
@@ -561,8 +582,12 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
           value={notes}
           onChange={(e) => handleNoteChange(e.target.value)}
           placeholder={`Write counseling notes for ${activeStudent.name}...`}
-          rows={7}
-          className="w-full px-3.5 py-2.5 text-[13px] text-[var(--text-primary)] bg-[var(--bg-transcript)] placeholder:text-[var(--text-muted)] leading-relaxed resize-y min-h-[168px] max-h-[300px] focus:outline-none"
+          rows={isMobileSheet ? 5 : 7}
+          className={`w-full px-3.5 py-2.5 text-[14px] sm:text-[13px] text-[var(--text-primary)] bg-[var(--bg-transcript)] placeholder:text-[var(--text-muted)] leading-relaxed focus:outline-none ${
+            isMobileSheet
+              ? 'flex-1 min-h-[120px] max-h-[45dvh] resize-none'
+              : 'resize-y min-h-[168px] max-h-[300px]'
+          }`}
         />
       )}
 

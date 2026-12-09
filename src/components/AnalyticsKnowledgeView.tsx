@@ -87,8 +87,8 @@ export default function AnalyticsKnowledgeView({
     <div className="space-y-6">
       {/* Multi-Centre Intelligence Grid */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-6 ciq-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-primary)] flex items-baseline justify-between gap-2">
+        <section className="lg:col-span-6 ciq-card overflow-hidden min-w-0">
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-baseline justify-between gap-2">
             <div>
               <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
                 Top Objections Across Centres
@@ -102,7 +102,7 @@ export default function AnalyticsKnowledgeView({
             </span>
           </div>
 
-          <div className="p-6 space-y-4">
+          <div className="p-4 sm:p-6 space-y-4">
             {objectionBreakdown.list.map((item) => {
               const widthPct = Math.max(12, Math.round((item.count / objectionBreakdown.maxCount) * 100));
               const sharePct = Math.round((item.count / Math.max(1, objectionBreakdown.total)) * 100);
@@ -132,8 +132,8 @@ export default function AnalyticsKnowledgeView({
         </section>
 
         {/* Centre Comparison Table */}
-        <section className="lg:col-span-6 ciq-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-primary)]">
+        <section className="lg:col-span-6 ciq-card overflow-hidden min-w-0">
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)]">
             <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
               Multi-Centre Pipeline &amp; Language Mix
             </h2>
@@ -142,7 +142,7 @@ export default function AnalyticsKnowledgeView({
             </p>
           </div>
           <div className="overflow-x-auto">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full min-w-[480px] text-left border-collapse">
               <thead>
                 <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] font-mono text-[11px] font-bold text-[var(--text-secondary)]">
                   <th className="py-3 px-5">Campus</th>
@@ -194,10 +194,10 @@ export default function AnalyticsKnowledgeView({
 
       {/* Institutional Knowledge Base */}
       <section className="ciq-card overflow-hidden">
-        <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-start gap-2.5">
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+          <div className="flex items-start gap-2.5 min-w-0">
             <BookOpen className="w-4 h-4 text-[var(--text-secondary)] mt-0.5 shrink-0" />
-            <div>
+            <div className="min-w-0">
               <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
                 Official Admissions Knowledge Base (Live Co-Pilot RAG Source)
               </h2>
@@ -207,12 +207,12 @@ export default function AnalyticsKnowledgeView({
             </div>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5">
             <select
               value={kbCampusFilter}
               onChange={(e) => setKbCampusFilter(e.target.value as 'All' | Campus | 'All Campuses')}
               aria-label="Filter knowledge base by campus"
-              className="ciq-select"
+              className="ciq-select flex-1 sm:flex-initial min-w-0"
             >
               <option value="All">All Campuses ({knowledgeBase.length})</option>
               <option value="Pune">Pune</option>
@@ -223,9 +223,9 @@ export default function AnalyticsKnowledgeView({
             <button
               type="button"
               onClick={() => setShowAddForm((v) => !v)}
-              className={showAddForm ? 'ciq-btn-secondary' : 'ciq-btn-primary'}
+              className={`${showAddForm ? 'ciq-btn-secondary' : 'ciq-btn-primary'} w-full sm:w-auto`}
             >
-              {showAddForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+              {showAddForm ? <X className="w-3.5 h-3.5 shrink-0" /> : <Plus className="w-3.5 h-3.5 shrink-0" />}
               {showAddForm ? 'Cancel' : 'Add Policy Card'}
             </button>
           </div>
@@ -234,7 +234,7 @@ export default function AnalyticsKnowledgeView({
         {showAddForm && (
           <form
             onSubmit={handleCreateKb}
-            className="px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] space-y-4"
+            className="px-4 sm:px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] space-y-4"
           >
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               <div>
@@ -306,14 +306,14 @@ export default function AnalyticsKnowledgeView({
 
         <div className="divide-y divide-[var(--border-primary)] bg-[var(--bg-kb-card)]">
           {filteredKb.map((item) => (
-            <div key={item.id} className="px-6 py-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-baseline">
-              <div className="md:col-span-4 space-y-0.5">
-                <div className="text-[14px] font-semibold text-[var(--text-primary)]">{item.title}</div>
+            <div key={item.id} className="px-4 sm:px-6 py-4 grid grid-cols-1 md:grid-cols-12 gap-3 items-baseline">
+              <div className="md:col-span-4 space-y-0.5 min-w-0">
+                <div className="text-[14px] font-semibold text-[var(--text-primary)] [overflow-wrap:anywhere]">{item.title}</div>
                 <div className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                   {item.id} · {item.campus} · {item.category} · Updated {item.updatedAt}
                 </div>
               </div>
-              <p className="md:col-span-8 text-[14px] text-[var(--text-secondary)] leading-relaxed">
+              <p className="md:col-span-8 text-[14px] text-[var(--text-secondary)] leading-relaxed [overflow-wrap:anywhere] min-w-0">
                 {item.content}
               </p>
             </div>

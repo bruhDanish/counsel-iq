@@ -221,8 +221,8 @@ export default function StudentDirectoryView({
   return (
     <div className="space-y-6">
       {/* Filter & Search Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="relative flex-1 min-w-[240px] max-w-md">
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
+        <div className="relative w-full lg:flex-1 lg:max-w-md min-w-0">
           <Search className="w-4 h-4 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -233,8 +233,8 @@ export default function StudentDirectoryView({
           />
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="ciq-segment">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 min-w-0">
+          <div className="ciq-segment w-full sm:w-auto grid grid-cols-4 sm:inline-flex">
             {(['All', 'Hot', 'Warm', 'Cold'] as const).map((status) => (
               <button
                 key={status}
@@ -252,7 +252,7 @@ export default function StudentDirectoryView({
             value={campusFilter}
             onChange={(e) => setCampusFilter(e.target.value as 'All' | Campus)}
             aria-label="Filter by campus"
-            className="ciq-select"
+            className="ciq-select flex-1 sm:flex-initial min-w-0"
           >
             <option value="All">All Campuses</option>
             <option value="Pune">Pune Campus</option>
@@ -263,9 +263,9 @@ export default function StudentDirectoryView({
           <button
             type="button"
             onClick={() => openAddModal('lead')}
-            className="ciq-btn-primary"
+            className="ciq-btn-primary w-full sm:w-auto"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-4 h-4 shrink-0" />
             Add Student / Lead
           </button>
         </div>
@@ -273,9 +273,9 @@ export default function StudentDirectoryView({
 
       {/* Add Student / Enquiry Lead Modal */}
       {isAddModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="ciq-card-elevated w-full max-w-xl max-h-[90vh] overflow-y-auto">
-            <div className="px-6 py-4 border-b border-[var(--border-primary)] flex items-center justify-between gap-4">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-3 sm:p-4">
+          <div className="ciq-card-elevated w-full max-w-xl max-h-[90dvh] overflow-y-auto">
+            <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex items-center justify-between gap-3">
               <div className="flex items-center gap-2">
                 <UserPlus className="w-4 h-4 text-[var(--text-primary)]" />
                 <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
@@ -292,7 +292,7 @@ export default function StudentDirectoryView({
               </button>
             </div>
 
-            <form onSubmit={handleCreateStudentSubmit} className="p-6 space-y-4">
+            <form onSubmit={handleCreateStudentSubmit} className="p-4 sm:p-6 space-y-4">
               <div>
                 <span className="block font-mono text-[12px] font-bold text-[var(--text-secondary)] mb-1.5">
                   Section / Record Type
@@ -544,11 +544,11 @@ export default function StudentDirectoryView({
           const SectionIcon = section.icon;
           return (
             <section key={section.key} className="ciq-card overflow-hidden">
-              <div className="px-5 py-3.5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-3">
-                <div className="flex items-center gap-2.5">
-                  <SectionIcon className="w-4 h-4 text-[var(--text-secondary)] shrink-0" />
-                  <div>
-                    <div className="flex items-center gap-2">
+              <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-start sm:items-center gap-2.5 min-w-0">
+                  <SectionIcon className="w-4 h-4 text-[var(--text-secondary)] shrink-0 mt-0.5 sm:mt-0" />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
                         {section.title}
                       </h2>
@@ -562,15 +562,15 @@ export default function StudentDirectoryView({
                 <button
                   type="button"
                   onClick={() => openAddModal(section.key)}
-                  className="ciq-btn-secondary !min-h-[34px] !px-3"
+                  className="ciq-btn-secondary w-full sm:w-auto !min-h-[34px] !px-3"
                 >
-                  <Plus className="w-3.5 h-3.5" />
+                  <Plus className="w-3.5 h-3.5 shrink-0" />
                   {section.addLabel}
                 </button>
               </div>
 
               <div className="overflow-x-auto">
-                <table className="w-full text-left border-collapse">
+                <table className="w-full min-w-[680px] text-left border-collapse">
                   <thead>
                     <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] font-mono text-[11px] font-bold text-[var(--text-secondary)]">
                       <th className="py-3 px-4">Student &amp; Parent</th>
@@ -654,40 +654,40 @@ export default function StudentDirectoryView({
       {/* Selected Student Dossier */}
       {activeStudent && (
         <section className="ciq-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-            <div>
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+            <div className="min-w-0">
               <div className="flex flex-wrap items-baseline gap-2.5">
-                <h2 className="font-mono text-[18px] font-bold text-[var(--text-primary)]">
+                <h2 className="font-mono text-[18px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                   {activeStudent.name}
                 </h2>
-                <span className="text-[13px] text-[var(--text-secondary)]">
+                <span className="text-[13px] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                   {activeStudent.preferredCourse} · {activeStudent.campus} · Assigned to {activeStudent.assignedCounselor}
                 </span>
               </div>
-              <p className="font-mono text-[11px] text-[var(--text-muted)] mt-1 tabular-nums">
+              <p className="font-mono text-[11px] text-[var(--text-muted)] mt-1 tabular-nums [overflow-wrap:anywhere]">
                 {activeStudent.phone} · {activeStudent.email} · Preferred language: {activeStudent.preferredLanguage}
               </p>
             </div>
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={handleSynthesizeBrief}
                 disabled={isGeneratingPlan}
-                className="ciq-btn-secondary"
+                className="ciq-btn-secondary flex-1 sm:flex-initial"
               >
                 {isGeneratingPlan ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
+                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
-                  <RefreshCw className="w-4 h-4" />
+                  <RefreshCw className="w-4 h-4 shrink-0" />
                 )}
                 {isGeneratingPlan ? 'Synthesizing...' : 'Refresh Multi-Call Brief'}
               </button>
               <button
                 type="button"
                 onClick={() => onStartLiveCallForStudent(activeStudent.id)}
-                className="ciq-btn-primary"
+                className="ciq-btn-primary flex-1 sm:flex-initial"
               >
-                <PhoneCall className="w-4 h-4" />
+                <PhoneCall className="w-4 h-4 shrink-0" />
                 Open in Live Co-Pilot
               </button>
             </div>
@@ -724,8 +724,8 @@ export default function StudentDirectoryView({
           )}
 
           {/* 30-Second Pre-Call Brief & Next Call Plan */}
-          <div className="px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] grid grid-cols-1 lg:grid-cols-12 gap-6">
-            <div className="lg:col-span-7 space-y-2">
+          <div className="px-4 sm:px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <div className="lg:col-span-7 space-y-2 min-w-0">
               <div className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                 30-Second Pre-Call Context {activePlan ? '· Synthesized across call history' : ''}
               </div>
@@ -743,7 +743,7 @@ export default function StudentDirectoryView({
               </div>
             </div>
 
-            <div className="lg:col-span-5 space-y-2.5 lg:border-l lg:border-[var(--border-primary)] lg:pl-6">
+            <div className="lg:col-span-5 space-y-2.5 lg:border-l lg:border-[var(--border-primary)] lg:pl-6 min-w-0">
               <div className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                 Next Call Talking Points {activePlan ? `· ${activePlan.recommendedWindow}` : ''}
               </div>
@@ -776,8 +776,8 @@ export default function StudentDirectoryView({
           </div>
 
           {/* Chronological Call Timeline */}
-          <div className="p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <div className="p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
                 Chronological Call History ({studentCalls.length})
               </h3>
@@ -800,19 +800,19 @@ export default function StudentDirectoryView({
                 {studentCalls.map((call) => {
                   const isExpanded = expandedCallId === call.id;
                   return (
-                    <div key={call.id} className="p-5 space-y-4">
+                    <div key={call.id} className="p-4 sm:p-5 space-y-4">
                       <div className="flex flex-wrap items-baseline justify-between gap-3">
-                        <div>
-                          <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
+                        <div className="min-w-0">
+                          <div className="font-mono text-[13px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                             {call.date} · {call.counselorName}
                           </div>
-                          <div className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5">
+                          <div className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums mt-0.5 [overflow-wrap:anywhere]">
                             {call.source} · {formatDuration(call.durationSec)} · {call.detectedLanguage} · Talk ratio{' '}
                             {call.talkToListenRatio}% · Empathy {call.empathyScore}/100
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex flex-wrap items-center gap-2">
                           <button
                             type="button"
                             onClick={() => handleCopy(call.whatsappDraft, call.id)}

@@ -113,13 +113,13 @@ export default function NotificationsView({
     <div className="space-y-6">
       {/* Header Card */}
       <section className="ciq-card overflow-hidden">
-        <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-3">
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
+          <div className="flex items-center gap-3 min-w-0">
             <div className="w-9 h-9 rounded-[8px] bg-[var(--bg-secondary)] border border-[var(--border-primary)] flex items-center justify-center shrink-0">
               <Bell className="w-4 h-4 text-[var(--text-primary)]" />
             </div>
-            <div>
-              <div className="flex items-center gap-2.5">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
                 <h2 className="font-mono text-[16px] font-bold text-[var(--text-primary)]">
                   Notifications
                 </h2>
@@ -133,22 +133,22 @@ export default function NotificationsView({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => setShowSettings((v) => !v)}
-              className="ciq-btn-secondary !min-h-[34px] !px-3"
+              className="ciq-btn-secondary flex-1 sm:flex-initial !min-h-[36px] !px-3"
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               Thresholds
             </button>
             <button
               type="button"
               onClick={onMarkAllAsRead}
               disabled={unreadCount === 0}
-              className="ciq-btn-primary !min-h-[34px] !px-3"
+              className="ciq-btn-primary flex-1 sm:flex-initial !min-h-[36px] !px-3"
             >
-              <CheckCheck className="w-3.5 h-3.5" />
+              <CheckCheck className="w-3.5 h-3.5 shrink-0" />
               Mark all as read
             </button>
           </div>
@@ -156,7 +156,7 @@ export default function NotificationsView({
 
         {/* Optional Notification Timing Settings */}
         {showSettings && (
-          <div className="px-6 py-4 bg-[var(--bg-elevated)] border-b border-[var(--border-primary)] grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="px-4 sm:px-6 py-4 bg-[var(--bg-elevated)] border-b border-[var(--border-primary)] grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
               <label
                 htmlFor="notif-followup-hours"
@@ -232,8 +232,8 @@ export default function NotificationsView({
         )}
 
         {/* Filter Bar */}
-        <div className="px-6 py-3 bg-[var(--bg-card)] flex flex-wrap items-center justify-between gap-3">
-          <div className="ciq-segment overflow-x-auto max-w-full" role="tablist" aria-label="Notification filters">
+        <div className="px-4 sm:px-6 py-3 bg-[var(--bg-card)] flex flex-wrap items-center justify-between gap-3">
+          <div className="ciq-segment w-full sm:w-auto" role="tablist" aria-label="Notification filters">
             {(
               [
                 ['all', 'All'],
@@ -294,7 +294,7 @@ export default function NotificationsView({
                   return (
                     <div
                       key={item.notificationId}
-                      className={`px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors ${
+                      className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 transition-colors ${
                         isUnread
                           ? 'bg-[var(--bg-card)]'
                           : 'bg-[var(--bg-elevated)] opacity-85'
@@ -310,7 +310,7 @@ export default function NotificationsView({
                             onOpenNotificationTarget(item);
                           }
                         }}
-                        className="flex items-start gap-3.5 min-w-0 flex-1 text-left cursor-pointer group"
+                        className="flex items-start gap-3 min-w-0 flex-1 text-left cursor-pointer group"
                       >
                         <div className="mt-0.5 w-8 h-8 rounded-[8px] bg-[var(--bg-secondary)] border border-[var(--border-primary)] flex items-center justify-center shrink-0">
                           {getTypeIcon(item)}
@@ -325,12 +325,12 @@ export default function NotificationsView({
                               />
                             )}
                             <span
-                              className="font-mono text-[11px] font-bold px-2 py-0.5 rounded border"
+                              className="font-mono text-[11px] font-bold px-2 py-0.5 rounded border max-w-full [overflow-wrap:anywhere]"
                               style={getPriorityBadgeStyle(item)}
                             >
                               {item.title}
                             </span>
-                            <span className="font-semibold text-[13px] text-[var(--text-primary)] group-hover:underline">
+                            <span className="font-semibold text-[13px] text-[var(--text-primary)] group-hover:underline [overflow-wrap:anywhere]">
                               {item.studentName}
                             </span>
                             {!studentAvailable && (
@@ -340,29 +340,29 @@ export default function NotificationsView({
                             )}
                           </div>
 
-                          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed [overflow-wrap:anywhere]">
                             {item.description}
                           </p>
 
-                          <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
                             <span>Due: {item.dueLabel}</span>
-                            <span>·</span>
+                            <span aria-hidden="true">·</span>
                             <span>{formatRelativeTime(item.dueAt)}</span>
-                            <span>·</span>
+                            <span aria-hidden="true">·</span>
                             <span>{isUnread ? 'Unread' : 'Read'}</span>
                           </div>
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0 sm:self-center">
+                      <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto sm:justify-end shrink-0 sm:self-center">
                         {isUnread && (
                           <button
                             type="button"
                             onClick={() => onMarkAsRead(item.notificationId)}
-                            className="ciq-btn-ghost !min-h-[32px] !px-2.5 !text-[11px]"
+                            className="ciq-btn-ghost !min-h-[34px] !px-2.5 !text-[11px]"
                             title="Mark as read"
                           >
-                            <Check className="w-3.5 h-3.5" />
+                            <Check className="w-3.5 h-3.5 shrink-0" />
                             Mark read
                           </button>
                         )}
@@ -370,10 +370,10 @@ export default function NotificationsView({
                           type="button"
                           onClick={() => onOpenNotificationTarget(item)}
                           disabled={!studentAvailable}
-                          className="ciq-btn-secondary !min-h-[32px] !px-3 !text-[11px]"
+                          className="ciq-btn-secondary flex-1 sm:flex-initial !min-h-[34px] !px-3 !text-[11px]"
                         >
                           {item.actionLabel}
-                          <ArrowUpRight className="w-3.5 h-3.5" />
+                          <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                         </button>
                       </div>
                     </div>

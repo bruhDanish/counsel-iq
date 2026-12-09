@@ -134,7 +134,7 @@
 
   body {
     font-family: var(--font-sans);
-    font-size: 14px;
+    font-size: clamp(13.5px, 0.25vw + 12.7px, 15px);
     line-height: 1.5;
     background-color: var(--bg-main);
     color: var(--text-primary);
@@ -148,6 +148,18 @@
 
   h1, h2, h3, h4, .font-display, .font-mono {
     font-family: var(--font-mono);
+  }
+
+  h1 {
+    font-size: clamp(15px, 0.6vw + 13px, 21px);
+  }
+
+  h2 {
+    font-size: clamp(14.5px, 0.35vw + 13.5px, 17px);
+  }
+
+  h3 {
+    font-size: clamp(13.5px, 0.25vw + 12.7px, 15.5px);
   }
 
   button:focus-visible,
@@ -219,15 +231,25 @@
     justify-content: center;
     gap: 8px;
     min-height: var(--height-btn);
-    padding: 0 16px;
+    max-width: 100%;
+    padding: 8px 14px;
     border-radius: var(--radius-btn);
     background-color: var(--btn-primary-bg);
     color: var(--btn-primary-text);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: clamp(12px, 0.15vw + 11.5px, 13px);
     font-weight: 700;
-    white-space: nowrap;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
     transition: background-color var(--transition-fast), opacity var(--transition-fast);
+  }
+
+  @media (min-width: 640px) {
+    .ciq-btn-primary {
+      padding: 0 16px;
+      white-space: nowrap;
+    }
   }
 
   .ciq-btn-primary:hover:not(:disabled) {
@@ -245,16 +267,26 @@
     justify-content: center;
     gap: 8px;
     min-height: var(--height-btn);
-    padding: 0 14px;
+    max-width: 100%;
+    padding: 8px 12px;
     border-radius: var(--radius-btn);
     background-color: var(--btn-secondary-bg);
     color: var(--btn-secondary-text);
     border: 1px solid var(--border-primary);
     font-family: var(--font-mono);
-    font-size: 12px;
+    font-size: clamp(12px, 0.15vw + 11.5px, 13px);
     font-weight: 700;
-    white-space: nowrap;
+    line-height: 1.25;
+    text-align: center;
+    white-space: normal;
     transition: background-color var(--transition-fast), opacity var(--transition-fast);
+  }
+
+  @media (min-width: 640px) {
+    .ciq-btn-secondary {
+      padding: 0 14px;
+      white-space: nowrap;
+    }
   }
 
   .ciq-btn-secondary:hover:not(:disabled) {
@@ -271,14 +303,16 @@
     align-items: center;
     justify-content: center;
     gap: 6px;
-    min-height: 34px;
-    padding: 0 10px;
+    min-height: 36px;
+    max-width: 100%;
+    padding: 6px 10px;
     border-radius: var(--radius-btn);
     background-color: transparent;
     color: var(--text-secondary);
     font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 700;
+    line-height: 1.25;
     white-space: nowrap;
     transition: background-color var(--transition-fast), color var(--transition-fast);
   }
@@ -296,6 +330,8 @@
   .ciq-input,
   .ciq-select {
     min-height: var(--height-input);
+    min-width: 0;
+    max-width: 100%;
     background-color: var(--bg-input);
     color: var(--text-primary);
     border: 1px solid var(--border-input);
@@ -304,6 +340,10 @@
     font-family: var(--font-sans);
     font-size: 13px;
     transition: border-color var(--transition-fast), box-shadow var(--transition-fast);
+  }
+
+  .ciq-select {
+    text-overflow: ellipsis;
   }
 
   .ciq-input::placeholder {
@@ -319,8 +359,10 @@
 
   .ciq-segment {
     display: inline-flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 4px;
+    max-width: 100%;
     padding: 4px;
     background-color: var(--bg-secondary);
     border: 1px solid var(--border-primary);
@@ -328,14 +370,23 @@
   }
 
   .ciq-segment-btn {
-    padding: 6px 12px;
+    padding: 6px 10px;
     border-radius: 7px;
     font-family: var(--font-mono);
     font-size: 12px;
     font-weight: 400;
+    line-height: 1.25;
     color: var(--text-secondary);
-    white-space: nowrap;
+    text-align: center;
+    white-space: normal;
     transition: background-color var(--transition-fast), color var(--transition-fast);
+  }
+
+  @media (min-width: 640px) {
+    .ciq-segment-btn {
+      padding: 6px 12px;
+      white-space: nowrap;
+    }
   }
 
   .ciq-segment-btn:hover {

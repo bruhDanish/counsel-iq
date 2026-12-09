@@ -11,6 +11,8 @@ import {
   Loader2,
   LogOut,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
   PhoneCall,
   RotateCcw,
   ShieldAlert,
@@ -135,6 +137,22 @@ const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
 export default function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('copilot');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  // Lock body scrolling and support Escape when the mobile/tablet drawer is open
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [mobileMenuOpen]);
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
@@ -726,9 +744,9 @@ export default function App() {
 
   if (authLoading) {
     return (
-      <div className="min-h-screen bg-[var(--bg-main)] flex items-center justify-center p-6">
-        <div className="ciq-card px-6 py-5 flex items-center gap-3 text-sm text-[var(--text-primary)]">
-          <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+      <div className="min-h-[100dvh] bg-[var(--bg-main)] flex items-center justify-center p-4 sm:p-6">
+        <div className="ciq-card px-5 py-4 flex items-center gap-3 text-sm text-[var(--text-primary)] max-w-full">
+          <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)] shrink-0" />
           <span>Connecting to Firebase Authentication &amp; Cloud Firestore...</span>
         </div>
       </div>
@@ -757,223 +775,286 @@ export default function App() {
   const unreadBadgeLabel =
     unreadNotificationsCount > 9 ? '9+' : unreadNotificationsCount > 0 ? String(unreadNotificationsCount) : null;
 
-  const renderSidebarContent = (isMobile = false) => (
-    <>
-      <nav className="flex-1 px-3 py-5 space-y-6 overflow-y-auto" aria-label="Primary navigation">
-        {NAV_GROUPS.map((group) => (
-          <div key={group.category} className="space-y-1.5">
-            <div className="px-3 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--text-muted)]">
-              {group.category}
-            </div>
-            <div className="space-y-1">
-              {group.items.map((item) => {
-                const Icon = item.icon;
-                const isActive = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      if (isMobile) setMobileMenuOpen(false);
-                    }}
-                    className={`relative w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-[8px] font-mono text-[13px] transition-colors whitespace-nowrap ${
-                      isActive
-                        ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-bold border border-[var(--border-primary)] shadow-[var(--shadow-subtle)]'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] font-normal border border-transparent'
-                    }`}
-                  >
-                    {isActive && (
+  const renderSidebarContent = (isMobile = false) => {
+    const isCompact = !isMobile && sidebarCollapsed;
+    return (
+      <>
+        <nav
+          className={`flex-1 py-4 space-y-5 overflow-y-auto ${isCompact ? 'px-2' : 'px-3'}`}
+          aria-label="Primary navigation"
+        >
+          {NAV_GROUPS.map((group) => (
+            <div key={group.category} className="space-y-1.5">
+              {!isCompact && (
+                <div className="px-3 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--text-muted)] truncate">
+                  {group.category}
+                </div>
+              )}
+              <div className="space-y-1">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const isActive = activeTab === item.id;
+                  const hasBadge =
+                    (item.id === 'radar' && overdueCommitmentsCount > 0) ||
+                    (item.id === 'notifications' && Boolean(unreadBadgeLabel));
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      title={isCompact ? item.label : undefined}
+                      aria-label={item.label}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        if (isMobile) setMobileMenuOpen(false);
+                      }}
+                      className={`relative w-full flex items-center ${
+                        isCompact ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2.5'
+                      } rounded-[8px] font-mono text-[13px] transition-colors whitespace-nowrap ${
+                        isActive
+                          ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-bold border border-[var(--border-primary)] shadow-[var(--shadow-subtle)]'
+                          : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] font-normal border border-transparent'
+                      }`}
+                    >
+                      {isActive && !isCompact && (
+                        <span
+                          className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full bg-[var(--btn-primary-bg)]"
+                          aria-hidden="true"
+                        />
+                      )}
                       <span
-                        className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full bg-[var(--btn-primary-bg)]"
-                        aria-hidden="true"
-                      />
-                    )}
-                    <span className={`flex items-center gap-2.5 min-w-0 ${isActive ? 'pl-1.5' : ''}`}>
-                      <Icon className="w-[18px] h-[18px] shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.id === 'radar' && overdueCommitmentsCount > 0 && (
-                      <span
-                        className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded"
-                        style={{
-                          backgroundColor: 'var(--status-danger-bg)',
-                          color: 'var(--status-danger-text)',
-                        }}
+                        className={`flex items-center gap-2.5 min-w-0 ${
+                          isActive && !isCompact ? 'pl-1.5' : ''
+                        }`}
                       >
-                        {overdueCommitmentsCount}
+                        <Icon className="w-[18px] h-[18px] shrink-0" />
+                        {!isCompact && <span className="truncate">{item.label}</span>}
                       </span>
-                    )}
-                    {item.id === 'notifications' && unreadBadgeLabel && (
-                      <span
-                        aria-label={`${unreadNotificationsCount} unread notifications`}
-                        className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
-                      >
-                        {unreadBadgeLabel}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
+                      {!isCompact && item.id === 'radar' && overdueCommitmentsCount > 0 && (
+                        <span
+                          className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded shrink-0"
+                          style={{
+                            backgroundColor: 'var(--status-danger-bg)',
+                            color: 'var(--status-danger-text)',
+                          }}
+                        >
+                          {overdueCommitmentsCount}
+                        </span>
+                      )}
+                      {!isCompact && item.id === 'notifications' && unreadBadgeLabel && (
+                        <span
+                          aria-label={`${unreadNotificationsCount} unread notifications`}
+                          className="font-mono text-[11px] tabular-nums font-bold px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)] shrink-0"
+                        >
+                          {unreadBadgeLabel}
+                        </span>
+                      )}
+                      {isCompact && hasBadge && (
+                        <span
+                          className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-[var(--btn-primary-bg)]"
+                          aria-hidden="true"
+                        />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
-        ))}
-      </nav>
+          ))}
+        </nav>
 
-      {/* Counselor Switcher, Firebase Account & Session Controls */}
-      <div className="p-4 border-t border-[var(--border-primary)] space-y-3">
-        {authUser ? (
-          <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-card)] border border-[var(--border-primary)] space-y-1">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                {authUser.displayName || authUser.email}
-              </span>
-              <span
-                className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0"
-                style={
-                  dbInitialized
-                    ? {
-                        backgroundColor: 'var(--status-success-bg)',
-                        borderColor: 'var(--status-success-border)',
-                        color: 'var(--status-success-text)',
-                      }
-                    : {
-                        backgroundColor: 'var(--status-warning-bg)',
-                        borderColor: 'var(--status-warning-border)',
-                        color: 'var(--status-warning-text)',
-                      }
-                }
+        {/* Counselor Switcher, Firebase Account & Session Controls */}
+        <div className={`border-t border-[var(--border-primary)] space-y-3 ${isCompact ? 'p-2.5' : 'p-3.5 xl:p-4'}`}>
+          {!isCompact &&
+            (authUser ? (
+              <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-card)] border border-[var(--border-primary)] space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
+                    {authUser.displayName || authUser.email}
+                  </span>
+                  <span
+                    className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                    style={
+                      dbInitialized
+                        ? {
+                            backgroundColor: 'var(--status-success-bg)',
+                            borderColor: 'var(--status-success-border)',
+                            color: 'var(--status-success-text)',
+                          }
+                        : {
+                            backgroundColor: 'var(--status-warning-bg)',
+                            borderColor: 'var(--status-warning-border)',
+                            color: 'var(--status-warning-text)',
+                          }
+                    }
+                  >
+                    <Database className="w-2.5 h-2.5" />
+                    {dbInitialized ? 'Synced' : 'Init'}
+                  </span>
+                </div>
+                {authUser.email && (
+                  <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                    {authUser.email}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div
+                className="px-3 py-2 rounded-[8px] border text-[11px] flex items-center justify-between gap-2"
+                style={{
+                  backgroundColor: 'var(--status-warning-bg)',
+                  borderColor: 'var(--status-warning-border)',
+                  color: 'var(--status-warning-text)',
+                }}
               >
-                <Database className="w-2.5 h-2.5" />
-                {dbInitialized ? 'Synced' : 'Init'}
-              </span>
-            </div>
-            {authUser.email && (
-              <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
-                {authUser.email}
+                <span className="font-mono">Offline Demo</span>
+                <button
+                  type="button"
+                  onClick={() => setUseLocalDemo(false)}
+                  className="font-mono font-bold underline"
+                >
+                  Setup
+                </button>
+              </div>
+            ))}
+
+          <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
+            <span
+              title={`${activeCounselor.name} (${activeCounselor.campus})`}
+              className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${activeCounselor.avatarBg}`}
+            >
+              {activeCounselor.initials}
+            </span>
+            {!isCompact && (
+              <div className="min-w-0 flex-1">
+                <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
+                  Active counselor
+                </label>
+                <select
+                  id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
+                  value={activeCounselorName}
+                  onChange={(e) => setActiveCounselorName(e.target.value)}
+                  className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
+                >
+                  {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
+                    <option value={activeCounselorName}>{activeCounselorName}</option>
+                  )}
+                  {COUNSELORS.map((c) => (
+                    <option key={c.name} value={c.name}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
+                <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                  {activeCounselor.role} · {activeCounselor.campus}
+                </div>
               </div>
             )}
           </div>
-        ) : (
-          <div
-            className="px-3 py-2 rounded-[8px] border text-[11px] flex items-center justify-between gap-2"
-            style={{
-              backgroundColor: 'var(--status-warning-bg)',
-              borderColor: 'var(--status-warning-border)',
-              color: 'var(--status-warning-text)',
-            }}
-          >
-            <span className="font-mono">Offline Demo</span>
+
+          <div className={`flex ${isCompact ? 'flex-col items-center gap-1.5' : 'items-center gap-2'}`}>
             <button
               type="button"
-              onClick={() => setUseLocalDemo(false)}
-              className="font-mono font-bold underline"
-            >
-              Setup
-            </button>
-          </div>
-        )}
-
-        <div className="flex items-center gap-2.5">
-          <span
-            className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${activeCounselor.avatarBg}`}
-          >
-            {activeCounselor.initials}
-          </span>
-          <div className="min-w-0 flex-1">
-            <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
-              Active counselor
-            </label>
-            <select
-              id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
-              value={activeCounselorName}
-              onChange={(e) => setActiveCounselorName(e.target.value)}
-              className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
-            >
-              {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
-                <option value={activeCounselorName}>{activeCounselorName}</option>
-              )}
-              {COUNSELORS.map((c) => (
-                <option key={c.name} value={c.name}>
-                  {c.name}
-                </option>
-              ))}
-            </select>
-            <div className="text-[11px] text-[var(--text-secondary)] truncate">
-              {activeCounselor.role} · {activeCounselor.campus}
-            </div>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              handleResetDemoData();
-              if (isMobile) setMobileMenuOpen(false);
-            }}
-            className="ciq-btn-secondary flex-1 !min-h-[34px] !px-2.5 !text-[11px]"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Demo
-          </button>
-          {authUser && (
-            <button
-              type="button"
+              title="Reset Demo"
+              aria-label="Reset Demo"
               onClick={() => {
+                handleResetDemoData();
                 if (isMobile) setMobileMenuOpen(false);
-                void handleSignOut();
               }}
-              title="Sign out"
-              aria-label="Sign out"
-              className="ciq-btn-secondary !min-h-[34px] !px-2.5"
-              style={{
-                color: 'var(--status-danger-text)',
-                borderColor: 'var(--status-danger-border)',
-              }}
+              className={`ciq-btn-secondary !min-h-[34px] !text-[11px] ${
+                isCompact ? '!w-9 !px-0' : 'flex-1 !px-2.5'
+              }`}
             >
-              <LogOut className="w-3.5 h-3.5" />
+              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+              {!isCompact && <span>Reset Demo</span>}
             </button>
-          )}
+            {authUser && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (isMobile) setMobileMenuOpen(false);
+                  void handleSignOut();
+                }}
+                title="Sign out"
+                aria-label="Sign out"
+                className="ciq-btn-secondary !min-h-[34px] !px-2.5"
+                style={{
+                  color: 'var(--status-danger-text)',
+                  borderColor: 'var(--status-danger-border)',
+                }}
+              >
+                <LogOut className="w-3.5 h-3.5 shrink-0" />
+              </button>
+            )}
+          </div>
         </div>
-      </div>
-    </>
-  );
+      </>
+    );
+  };
 
   return (
     <div
       ref={dashboardRef}
-      className="min-h-screen bg-[var(--bg-main)] text-[var(--text-primary)] flex"
+      className="min-h-[100dvh] bg-[var(--bg-main)] text-[var(--text-primary)] flex"
     >
-      {/* Desktop Sidebar Navigation (256px fixed) */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-[256px] lg:fixed lg:inset-y-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-primary)] z-20">
-        <div className="h-[64px] px-5 flex items-center justify-between border-b border-[var(--border-primary)]">
+      {/* Desktop / Laptop Sidebar Navigation */}
+      <aside
+        className={`hidden lg:flex lg:flex-col lg:fixed lg:inset-y-0 bg-[var(--bg-sidebar)] border-r border-[var(--border-primary)] z-20 transition-[width] duration-200 ${
+          sidebarCollapsed ? 'lg:w-[68px]' : 'lg:w-[224px] xl:w-[256px]'
+        }`}
+      >
+        <div
+          className={`h-[64px] flex items-center border-b border-[var(--border-primary)] ${
+            sidebarCollapsed ? 'justify-center px-2' : 'justify-between px-4 xl:px-5'
+          }`}
+        >
+          {!sidebarCollapsed && (
+            <div className="flex items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveTab('copilot')}
+                className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap"
+              >
+                CounselIQ
+              </button>
+              <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-primary)]">
+                AI
+              </span>
+            </div>
+          )}
           <button
             type="button"
-            onClick={() => setActiveTab('copilot')}
-            className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)] whitespace-nowrap"
+            onClick={() => setSidebarCollapsed((v) => !v)}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            className="ciq-btn-ghost !min-h-[32px] !px-1.5"
           >
-            CounselIQ
+            {sidebarCollapsed ? (
+              <PanelLeftOpen className="w-4 h-4" />
+            ) : (
+              <PanelLeftClose className="w-4 h-4" />
+            )}
           </button>
-          <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-primary)]">
-            AI
-          </span>
         </div>
         {renderSidebarContent(false)}
       </aside>
 
-      {/* Mobile Navigation Drawer */}
+      {/* Mobile & Tablet Navigation Drawer (< 1024px) */}
       {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden flex">
+        <div className="fixed inset-0 z-40 lg:hidden flex" role="dialog" aria-modal="true" aria-label="Navigation menu">
           <div
             className="fixed inset-0 bg-black/45"
             onClick={() => setMobileMenuOpen(false)}
           />
-          <aside className="relative w-[264px] max-w-[82vw] bg-[var(--bg-sidebar)] h-full border-r border-[var(--border-primary)] flex flex-col z-50">
-            <div className="h-[64px] px-5 flex items-center justify-between border-b border-[var(--border-primary)]">
-              <span className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)]">
-                CounselIQ
-              </span>
+          <aside className="relative w-[272px] max-w-[85vw] bg-[var(--bg-sidebar)] h-full border-r border-[var(--border-primary)] flex flex-col z-50">
+            <div className="h-[64px] px-4 flex items-center justify-between border-b border-[var(--border-primary)]">
+              <div className="flex items-center gap-2">
+                <span className="font-mono text-[17px] font-bold tracking-tight text-[var(--text-primary)]">
+                  CounselIQ
+                </span>
+                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-primary)]">
+                  AI
+                </span>
+              </div>
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
@@ -989,23 +1070,27 @@ export default function App() {
       )}
 
       {/* Main Content Area */}
-      <div className="flex-1 lg:pl-[256px] flex flex-col min-w-0">
+      <div
+        className={`flex-1 flex flex-col min-w-0 transition-[padding] duration-200 ${
+          sidebarCollapsed ? 'lg:pl-[68px]' : 'lg:pl-[224px] xl:pl-[256px]'
+        }`}
+      >
         {/* Top Header */}
-        <header className="h-[64px] bg-[var(--bg-header)] border-b border-[var(--border-primary)] px-5 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-10">
-          <div className="flex items-center gap-3 min-w-0">
+        <header className="min-h-[60px] sm:h-[64px] bg-[var(--bg-header)] border-b border-[var(--border-primary)] px-3 sm:px-5 lg:px-6 xl:px-8 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-10">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
-              className="lg:hidden ciq-btn-ghost !px-2 -ml-2"
+              className="lg:hidden ciq-btn-ghost !px-2 -ml-1 shrink-0"
             >
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 font-mono text-[12px] min-w-0">
-              <span className="text-[var(--text-muted)] hidden sm:inline">
+              <span className="text-[var(--text-muted)] hidden md:inline shrink-0">
                 Admissions Workspace
               </span>
-              <span className="text-[var(--text-muted)] hidden sm:inline" aria-hidden="true">
+              <span className="text-[var(--text-muted)] hidden md:inline shrink-0" aria-hidden="true">
                 /
               </span>
               <h1 className="font-mono text-[14px] sm:text-[15px] font-bold text-[var(--text-primary)] truncate">
@@ -1014,7 +1099,7 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
             <ThemeToggle />
             {activeTab !== 'recording' && (
               <button
@@ -1023,17 +1108,19 @@ export default function App() {
                 className="hidden sm:inline-flex ciq-btn-secondary"
               >
                 <FileAudio className="w-4 h-4 shrink-0" />
-                Upload Recording
+                <span className="hidden md:inline">Upload Recording</span>
+                <span className="md:hidden">Recording</span>
               </button>
             )}
             {activeTab !== 'copilot' && (
               <button
                 type="button"
                 onClick={() => setActiveTab('copilot')}
-                className="ciq-btn-primary"
+                className="ciq-btn-primary !px-3 sm:!px-4"
               >
                 <PhoneCall className="w-4 h-4 shrink-0" />
-                Open Live Co-Pilot
+                <span className="hidden sm:inline">Open Live Co-Pilot</span>
+                <span className="sm:hidden">Co-Pilot</span>
               </button>
             )}
           </div>
@@ -1042,7 +1129,7 @@ export default function App() {
         {/* Feedback Toast */}
         {toastMessage && (
           <div
-            className="fixed top-[76px] right-6 z-50 px-4 py-3 rounded-[8px] font-mono text-xs font-bold shadow-[var(--shadow-elevated)]"
+            className="fixed top-[72px] left-3 right-3 sm:left-auto sm:right-6 sm:max-w-md z-50 px-4 py-3 rounded-[8px] font-mono text-xs font-bold shadow-[var(--shadow-elevated)]"
             style={{
               backgroundColor: 'var(--btn-primary-bg)',
               color: 'var(--btn-primary-text)',
@@ -1054,14 +1141,14 @@ export default function App() {
 
         {dbError && (
           <div
-            className="mx-5 lg:mx-8 mt-4 px-4 py-2.5 rounded-[8px] border text-xs flex items-center justify-between gap-2"
+            className="mx-3.5 sm:mx-5 lg:mx-6 xl:mx-8 mt-4 px-4 py-2.5 rounded-[8px] border text-xs flex flex-wrap items-center justify-between gap-2"
             style={{
               backgroundColor: 'var(--status-danger-bg)',
               borderColor: 'var(--status-danger-border)',
               color: 'var(--status-danger-text)',
             }}
           >
-            <span>Firestore sync notice: {dbError}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">Firestore sync notice: {dbError}</span>
             <button
               type="button"
               onClick={() => setDbError(null)}
@@ -1073,7 +1160,7 @@ export default function App() {
         )}
 
         {/* Main Viewport Container */}
-        <main className="flex-1 px-5 lg:px-8 py-6 max-w-[1360px] w-full mx-auto">
+        <main className="flex-1 px-3.5 sm:px-5 lg:px-6 xl:px-8 py-4 sm:py-6 pb-20 sm:pb-8 max-w-[1440px] w-full min-w-0 mx-auto">
           {activeTab === 'copilot' && (
             <LiveCopilotView
               students={students}

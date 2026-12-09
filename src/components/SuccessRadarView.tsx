@@ -97,8 +97,8 @@ export default function SuccessRadarView({
   return (
     <div className="space-y-6">
       {/* Summary Metric Strip */}
-      <div className="ciq-card grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)]">
-        <div className="px-6 py-4">
+      <div className="ciq-card grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-primary)]">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Overdue Commitments</div>
           <div
             className="font-mono text-[26px] font-bold tabular-nums mt-1"
@@ -110,7 +110,7 @@ export default function SuccessRadarView({
           </div>
           <div className="text-[12px] text-[var(--text-secondary)] mt-0.5">Promises past 24h SLA</div>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">At-Risk Students</div>
           <div
             className="font-mono text-[26px] font-bold tabular-nums mt-1"
@@ -124,7 +124,7 @@ export default function SuccessRadarView({
             Dropout or refund friction flagged
           </div>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Open Action Items</div>
           <div className="font-mono text-[26px] font-bold tabular-nums text-[var(--text-primary)] mt-1">
             {openCommitments.length}
@@ -133,7 +133,7 @@ export default function SuccessRadarView({
             Pending across all campuses
           </div>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Team Avg Empathy</div>
           <div className="font-mono text-[26px] font-bold tabular-nums text-[var(--text-primary)] mt-1">
             {calls.length > 0
@@ -148,8 +148,8 @@ export default function SuccessRadarView({
 
       {/* 2-Column Split: Missed Commitments + At-Risk Radar */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section className="lg:col-span-7 ciq-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-primary)] flex items-center justify-between gap-2">
+        <section className="lg:col-span-7 ciq-card overflow-hidden min-w-0">
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
                 Commitment &amp; SLA Tracker
@@ -170,7 +170,7 @@ export default function SuccessRadarView({
           ) : (
             <div className="divide-y divide-[var(--border-primary)]">
               {openCommitments.map((item) => (
-                <div key={item.commitmentId} className="px-6 py-4 flex items-start justify-between gap-4">
+                <div key={item.commitmentId} className="px-4 sm:px-6 py-4 flex flex-col sm:flex-row sm:items-start justify-between gap-3 sm:gap-4">
                   <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-baseline gap-2 text-[12px]">
                       <span className="font-semibold text-[var(--text-primary)]">{item.studentName}</span>
@@ -179,12 +179,12 @@ export default function SuccessRadarView({
                       <span className="text-[var(--text-muted)]">·</span>
                       <span className="text-[var(--text-secondary)]">Counselor: {item.counselorName}</span>
                     </div>
-                    <p className="text-[14px] text-[var(--text-primary)] leading-snug">
+                    <p className="text-[14px] text-[var(--text-primary)] leading-snug [overflow-wrap:anywhere]">
                       <span className="font-medium">{item.owner}:</span> {item.promise}
                     </p>
                     <div className="flex items-center gap-2 font-mono text-[11px] tabular-nums">
                       <Clock
-                        className="w-3.5 h-3.5"
+                        className="w-3.5 h-3.5 shrink-0"
                         style={{
                           color:
                             item.status === 'Overdue'
@@ -205,18 +205,18 @@ export default function SuccessRadarView({
                       </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto shrink-0">
                     <button
                       type="button"
                       onClick={() => onOpenStudentDossier(item.studentId)}
-                      className="ciq-btn-secondary !min-h-[32px] !px-2.5 !text-[11px]"
+                      className="ciq-btn-secondary flex-1 sm:flex-initial !min-h-[34px] !px-2.5 !text-[11px]"
                     >
                       Dossier
                     </button>
                     <button
                       type="button"
                       onClick={() => onToggleCommitmentStatus(item.callId, item.commitmentId)}
-                      className="ciq-btn-secondary !min-h-[32px] !px-2.5 !text-[11px]"
+                      className="ciq-btn-secondary flex-1 sm:flex-initial !min-h-[34px] !px-2.5 !text-[11px]"
                       style={{
                         backgroundColor: 'var(--status-success-bg)',
                         borderColor: 'var(--status-success-border)',
@@ -234,8 +234,8 @@ export default function SuccessRadarView({
         </section>
 
         {/* Dropout / Escalation Friction Radar */}
-        <section className="lg:col-span-5 ciq-card overflow-hidden">
-          <div className="px-6 py-4 border-b border-[var(--border-primary)]">
+        <section className="lg:col-span-5 ciq-card overflow-hidden min-w-0">
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)]">
             <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
               At-Risk &amp; Friction Radar
             </h2>
@@ -251,7 +251,7 @@ export default function SuccessRadarView({
           ) : (
             <div className="divide-y divide-[var(--border-primary)]">
               {atRiskStudents.map((st) => (
-                <div key={st.id} className="px-6 py-4 space-y-2">
+                <div key={st.id} className="px-4 sm:px-6 py-4 space-y-2">
                   <div className="flex items-start justify-between gap-3">
                     <div>
                       <div className="flex items-center gap-1.5 text-[14px] font-semibold text-[var(--text-primary)]">
@@ -301,7 +301,7 @@ export default function SuccessRadarView({
 
       {/* Counselor Coaching & QA Metrics Table */}
       <section className="ciq-card overflow-hidden">
-        <div className="px-6 py-4 border-b border-[var(--border-primary)]">
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)]">
           <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
             Counselor Coaching &amp; Call Quality Metrics
           </h2>
@@ -310,7 +310,7 @@ export default function SuccessRadarView({
           </p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full min-w-[680px] text-left border-collapse">
             <thead>
               <tr className="border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] font-mono text-[11px] font-bold text-[var(--text-secondary)]">
                 <th className="py-3 px-5">Counselor</th>

@@ -186,7 +186,7 @@ export default function AuthScreen({
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="relative min-h-screen bg-[var(--bg-main)] flex flex-col items-center justify-center p-4 overflow-hidden">
+      <div className="relative min-h-[100dvh] bg-[var(--bg-main)] flex flex-col items-center justify-center p-3 sm:p-4 overflow-x-hidden">
         <NeuralNetworkBackground illuminated={illuminated} />
 
         <div
@@ -194,7 +194,7 @@ export default function AuthScreen({
           aria-live="polite"
           className="fixed inset-0 z-20 pointer-events-none flex flex-col items-center justify-center opacity-0"
         >
-          <div className="mt-[255px] sm:mt-[270px] flex flex-col items-center gap-1.5 text-center px-4">
+          <div className="mt-[200px] sm:mt-[255px] flex flex-col items-center gap-1.5 text-center px-4">
             <span className="font-mono text-[13px] font-bold tracking-tight text-[var(--text-primary)]">
               CounselIQ
             </span>
@@ -225,7 +225,7 @@ export default function AuthScreen({
             initial={{ opacity: 0, y: 6 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.3, delay: 0.06, ease: EASE_OUT }}
-            className="px-6 py-5 border-b border-[var(--border-primary)] bg-[var(--bg-auth-glass-header)]"
+            className="px-4 sm:px-6 py-4 sm:py-5 border-b border-[var(--border-primary)] bg-[var(--bg-auth-glass-header)]"
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
@@ -248,7 +248,7 @@ export default function AuthScreen({
           </motion.div>
 
           {!isFirebaseConfigured ? (
-            <div className="p-6 space-y-4 text-[13px] bg-transparent">
+            <div className="p-4 sm:p-6 space-y-4 text-[13px] bg-transparent">
               <div
                 className="p-4 rounded-[8px] border space-y-2"
                 style={{
@@ -293,7 +293,7 @@ VITE_FIREBASE_APP_ID="..."`}
               )}
             </div>
           ) : (
-            <div className="p-6 space-y-5 bg-transparent">
+            <div className="p-4 sm:p-6 space-y-5 bg-transparent">
               {/* Animated Mode Switcher */}
               <motion.div
                 initial={{ opacity: 0, y: 6 }}

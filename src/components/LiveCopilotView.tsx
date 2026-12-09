@@ -82,6 +82,7 @@ export default function LiveCopilotView({
 }: LiveCopilotViewProps) {
   const [captureMode, setCaptureMode] = useState<'demo' | 'mic'>('demo');
   const [compactPanel, setCompactPanel] = useState(false);
+  const [mobilePaneTab, setMobilePaneTab] = useState<'both' | 'transcript' | 'assist'>('both');
   const [selectedScenarioId, setSelectedScenarioId] = useState(scenarios[0]?.id ?? '');
 
   // Call session state
@@ -477,9 +478,13 @@ export default function LiveCopilotView({
   return (
     <div className="space-y-6">
       {/* Top Toolbar: Mode Selector + Active Student + Companion Toggle */}
-      <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-[var(--border-primary)]">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="ciq-segment" role="tablist" aria-label="Capture mode">
+      <div className="flex flex-col xl:flex-row xl:items-center xl:justify-between gap-3 sm:gap-4 pb-4 border-b border-[var(--border-primary)]">
+        <div className="flex flex-col md:flex-row md:flex-wrap md:items-center gap-3 min-w-0">
+          <div
+            className="ciq-segment w-full sm:w-auto grid grid-cols-2 sm:inline-flex"
+            role="tablist"
+            aria-label="Capture mode"
+          >
             <button
               type="button"
               role="tab"
@@ -502,7 +507,7 @@ export default function LiveCopilotView({
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full md:w-auto">
             <label
               htmlFor="student-select"
               className="font-mono text-[12px] font-bold text-[var(--text-secondary)] whitespace-nowrap"
@@ -514,7 +519,7 @@ export default function LiveCopilotView({
               value={selectedStudent.id}
               onChange={(e) => onSelectStudent(e.target.value)}
               disabled={isCallActive}
-              className="ciq-select disabled:opacity-55"
+              className="ciq-select w-full md:w-auto md:max-w-[280px] xl:max-w-[340px] min-w-0 disabled:opacity-55"
             >
               {students.map((st) => (
                 <option key={st.id} value={st.id}>
@@ -528,18 +533,18 @@ export default function LiveCopilotView({
         <button
           type="button"
           onClick={() => setCompactPanel((v) => !v)}
-          className="ciq-btn-secondary shrink-0"
+          className="ciq-btn-secondary w-full sm:w-auto self-start xl:self-auto"
         >
-          {compactPanel ? <Maximize2 className="w-4 h-4" /> : <Minimize2 className="w-4 h-4" />}
-          {compactPanel ? 'Full Workspace View' : 'Always-on-Top Companion Preview'}
+          {compactPanel ? <Maximize2 className="w-4 h-4 shrink-0" /> : <Minimize2 className="w-4 h-4 shrink-0" />}
+          <span>{compactPanel ? 'Full Workspace View' : 'Always-on-Top Companion Preview'}</span>
         </button>
       </div>
 
       {/* 30-Second Pre-Call Brief Card */}
-      <div className="ciq-card px-5 py-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
+      <div className="ciq-card px-4 sm:px-5 py-3.5 sm:py-4 space-y-3 min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
               30-Second Pre-Call Brief — {selectedStudent.name}
             </h2>
             <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)]">
@@ -552,16 +557,16 @@ export default function LiveCopilotView({
               {selectedStudent.preferredLanguage}
             </span>
           </div>
-          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+          <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] [overflow-wrap:anywhere]">
             Parent: {selectedStudent.parentName} · {selectedStudent.phone}
           </span>
         </div>
-        <p className="text-[14px] text-[var(--text-primary)] leading-relaxed">
+        <p className="text-[14px] text-[var(--text-primary)] leading-relaxed [overflow-wrap:anywhere]">
           {selectedStudent.preCallBrief}
         </p>
         {selectedStudent.doNotPitch.length > 0 && (
           <div
-            className="px-3 py-2 rounded-[8px] border text-[13px] flex flex-wrap items-center gap-1.5"
+            className="px-3 py-2 rounded-[8px] border text-[13px] flex flex-wrap items-center gap-1.5 min-w-0"
             style={{
               backgroundColor: 'var(--status-warning-bg)',
               borderColor: 'var(--status-warning-border)',
@@ -570,21 +575,21 @@ export default function LiveCopilotView({
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span className="font-mono text-[12px] font-bold">Do not pitch:</span>
-            <span>{selectedStudent.doNotPitch.join(' · ')}</span>
+            <span className="[overflow-wrap:anywhere]">{selectedStudent.doNotPitch.join(' · ')}</span>
           </div>
         )}
       </div>
 
       {errorMsg && (
         <div
-          className="px-4 py-3 rounded-[8px] border text-[13px] flex items-center justify-between gap-4"
+          className="px-4 py-3 rounded-[8px] border text-[13px] flex flex-wrap items-center justify-between gap-3"
           style={{
             backgroundColor: 'var(--status-danger-bg)',
             borderColor: 'var(--status-danger-border)',
             color: 'var(--status-danger-text)',
           }}
         >
-          <span>{errorMsg}</span>
+          <span className="min-w-0 [overflow-wrap:anywhere]">{errorMsg}</span>
           <button
             type="button"
             onClick={() => setErrorMsg(null)}
@@ -596,27 +601,27 @@ export default function LiveCopilotView({
       )}
 
       {/* Main Co-Pilot Container */}
-      <div className={compactPanel ? 'grid grid-cols-1 lg:grid-cols-12 gap-6 items-start' : 'space-y-6'}>
+      <div className={compactPanel ? 'grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start' : 'space-y-6'}>
         {compactPanel && (
-          <div className="lg:col-span-7 bg-[var(--bg-secondary)] border border-dashed border-[var(--border-input)] rounded-[10px] p-5">
+          <div className="lg:col-span-7 min-w-0 bg-[var(--bg-secondary)] border border-dashed border-[var(--border-input)] rounded-[10px] p-4 sm:p-5">
             <div className="font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-3">
               Counselor Desktop Screen Reference (CRM / VoIP Dialer beside Floating Co-Pilot)
             </div>
-            <div className="ciq-card p-5 space-y-4">
-              <div className="flex items-center justify-between border-b border-[var(--border-primary)] pb-3">
-                <div>
-                  <div className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
+            <div className="ciq-card p-4 sm:p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-primary)] pb-3">
+                <div className="min-w-0">
+                  <div className="font-mono text-[14px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     Lead Dialer — {selectedStudent.name}
                   </div>
-                  <div className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] mt-0.5">
+                  <div className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] mt-0.5 [overflow-wrap:anywhere]">
                     {selectedStudent.phone} · {selectedStudent.campus} Admissions Queue
                   </div>
                 </div>
-                <span className="font-mono text-[11px] tabular-nums px-2 py-1 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)]">
+                <span className="font-mono text-[11px] tabular-nums px-2 py-1 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] shrink-0">
                   {isCallActive ? `Connected · ${formatClock(elapsedSec)}` : 'Standby'}
                 </span>
               </div>
-              <div className="grid grid-cols-2 gap-4 text-[13px]">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
                 <div>
                   <div className="font-mono text-[11px] text-[var(--text-muted)]">
                     Dual-Channel Audio Routing
@@ -641,10 +646,10 @@ export default function LiveCopilotView({
           </div>
         )}
 
-        <div className={compactPanel ? 'lg:col-span-5' : ''}>
+        <div className={compactPanel ? 'lg:col-span-5 min-w-0' : 'min-w-0'}>
           <div className="ciq-card overflow-hidden">
             {/* Call Control Toolbar */}
-            <div className="px-5 py-3.5 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-3 bg-[var(--bg-secondary)]">
+            <div className="px-4 sm:px-5 py-3.5 border-b border-[var(--border-primary)] flex flex-col md:flex-row md:items-center md:justify-between gap-3 bg-[var(--bg-secondary)]">
               <div className="flex items-center gap-3 min-w-0">
                 <span
                   className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -659,20 +664,20 @@ export default function LiveCopilotView({
                   <div className="font-mono text-[14px] font-bold text-[var(--text-primary)] truncate">
                     {isCallActive ? `Live Call — ${selectedStudent.name}` : 'Call Co-Pilot Ready'}
                   </div>
-                  <div className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
+                  <div className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)] [overflow-wrap:anywhere]">
                     {formatClock(elapsedSec)} · {turns.length} turns captured
                     {liveAssist?.detectedLanguage ? ` · ${liveAssist.detectedLanguage}` : ''}
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <div className="w-full md:w-auto flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 min-w-0">
                 {captureMode === 'demo' && !isCallActive && (
                   <select
                     value={selectedScenarioId}
                     onChange={(e) => handleScenarioChange(e.target.value)}
                     aria-label="Choose demo scenario"
-                    className="ciq-select max-w-[240px]"
+                    className="ciq-select w-full sm:w-auto sm:max-w-[240px] min-w-0"
                   >
                     {scenarios.map((sc) => (
                       <option key={sc.id} value={sc.id}>
@@ -686,9 +691,9 @@ export default function LiveCopilotView({
                   <button
                     type="button"
                     onClick={handleStartCall}
-                    className="ciq-btn-primary"
+                    className="ciq-btn-primary w-full sm:w-auto"
                   >
-                    <PhoneCall className="w-4 h-4" />
+                    <PhoneCall className="w-4 h-4 shrink-0" />
                     Start Live Call
                   </button>
                 )}
@@ -697,9 +702,9 @@ export default function LiveCopilotView({
                   <button
                     type="button"
                     onClick={() => setIsDemoPaused((p) => !p)}
-                    className="ciq-btn-secondary"
+                    className="ciq-btn-secondary w-full sm:w-auto"
                   >
-                    {isDemoPaused ? <Play className="w-4 h-4" /> : <Pause className="w-4 h-4" />}
+                    {isDemoPaused ? <Play className="w-4 h-4 shrink-0" /> : <Pause className="w-4 h-4 shrink-0" />}
                     {isDemoPaused ? 'Resume' : 'Pause'}
                   </button>
                 )}
@@ -709,7 +714,7 @@ export default function LiveCopilotView({
                     type="button"
                     onClick={isMicRecording ? handleStopMicRecording : handleStartMicRecording}
                     disabled={isTranscribingMic}
-                    className={isMicRecording ? 'ciq-btn-secondary' : 'ciq-btn-primary'}
+                    className={`${isMicRecording ? 'ciq-btn-secondary' : 'ciq-btn-primary'} w-full sm:w-auto`}
                     style={
                       isMicRecording
                         ? {
@@ -722,12 +727,12 @@ export default function LiveCopilotView({
                   >
                     {isMicRecording ? (
                       <>
-                        <Square className="w-3.5 h-3.5" />
+                        <Square className="w-3.5 h-3.5 shrink-0" />
                         Stop &amp; Transcribe Segment
                       </>
                     ) : (
                       <>
-                        <Mic className="w-4 h-4" />
+                        <Mic className="w-4 h-4 shrink-0" />
                         Record Live Segment
                       </>
                     )}
@@ -739,12 +744,12 @@ export default function LiveCopilotView({
                     type="button"
                     onClick={handleEndCallAndAnalyze}
                     disabled={isAnalyzingCall}
-                    className="ciq-btn-secondary"
+                    className="ciq-btn-secondary w-full sm:w-auto"
                   >
                     {isAnalyzingCall ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                     ) : (
-                      <PhoneOff className="w-4 h-4" />
+                      <PhoneOff className="w-4 h-4 shrink-0" />
                     )}
                     {isAnalyzingCall ? 'Analyzing Call...' : 'End Call & Analyze'}
                   </button>
@@ -752,24 +757,51 @@ export default function LiveCopilotView({
               </div>
             </div>
 
+            {/* Mobile/Tablet Pane Switcher (< 1024px) */}
+            {!compactPanel && (
+              <div className="lg:hidden px-4 py-2.5 border-b border-[var(--border-primary)] bg-[var(--bg-card)] flex items-center justify-between gap-2">
+                <div className="ciq-segment w-full grid grid-cols-3" role="tablist" aria-label="Co-Pilot view mode">
+                  {(
+                    [
+                      ['both', 'Stacked'],
+                      ['transcript', 'Transcript'],
+                      ['assist', 'AI Assist'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      role="tab"
+                      aria-selected={mobilePaneTab === key}
+                      data-active={mobilePaneTab === key}
+                      onClick={() => setMobilePaneTab(key)}
+                      className="ciq-segment-btn"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
             {/* Live Mic Level Visualizer Strip */}
             {captureMode === 'mic' && (isMicRecording || isTranscribingMic) && (
-              <div className="px-5 py-2.5 border-b border-[var(--border-primary)] bg-[var(--bg-secondary)] flex items-center justify-between gap-4">
-                <div className="flex items-center gap-2 text-[13px] text-[var(--text-primary)]">
+              <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-primary)] bg-[var(--bg-secondary)] flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2 text-[13px] text-[var(--text-primary)] min-w-0">
                   {isTranscribingMic ? (
                     <>
-                      <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+                      <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)] shrink-0" />
                       <span>Transcribing captured audio segment with Gemini Speech-to-Text...</span>
                     </>
                   ) : (
                     <>
-                      <MicOff className="w-4 h-4" style={{ color: 'var(--status-danger-text)' }} />
+                      <MicOff className="w-4 h-4 shrink-0" style={{ color: 'var(--status-danger-text)' }} />
                       <span>Capturing microphone audio — speak in English or Hinglish, then click Stop &amp; Transcribe</span>
                     </>
                   )}
                 </div>
                 {isMicRecording && (
-                  <div className="flex items-end gap-1 h-7" aria-hidden="true">
+                  <div className="flex items-end gap-1 h-7 shrink-0" aria-hidden="true">
                     {micLevels.map((h, i) => (
                       <span
                         key={i}
@@ -791,8 +823,12 @@ export default function LiveCopilotView({
               }`}
             >
               {/* Transcript Column */}
-              <div className={compactPanel ? 'flex flex-col' : 'lg:col-span-7 flex flex-col'}>
-                <div className="px-5 py-3 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-transcript)]">
+              <div
+                className={`${compactPanel ? 'flex flex-col' : 'lg:col-span-7 flex flex-col'} min-w-0 ${
+                  !compactPanel && mobilePaneTab === 'assist' ? 'hidden lg:flex' : ''
+                }`}
+              >
+                <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-transcript)]">
                   <span className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                     Dual-Channel Diarized Transcript
                   </span>
@@ -801,9 +837,9 @@ export default function LiveCopilotView({
                   </span>
                 </div>
 
-                <div className="p-5 space-y-4 h-[410px] overflow-y-auto bg-[var(--bg-transcript)]">
+                <div className="p-3.5 sm:p-5 space-y-4 min-h-[260px] max-h-[55dvh] lg:h-[420px] lg:max-h-none overflow-y-auto bg-[var(--bg-transcript)]">
                   {turns.length === 0 ? (
-                    <div className="h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto">
+                    <div className="min-h-[210px] h-full flex flex-col items-center justify-center text-center max-w-sm mx-auto">
                       <div className="w-11 h-11 rounded-[10px] bg-[var(--bg-kb-card)] border border-[var(--border-primary)] flex items-center justify-center text-[var(--text-secondary)] mb-3">
                         <Mic className="w-5 h-5" />
                       </div>
@@ -820,20 +856,20 @@ export default function LiveCopilotView({
                     turns.map((turn) => {
                       const isCounselor = turn.speaker === 'Counselor';
                       return (
-                        <div key={turn.id} className="space-y-1.5">
-                          <div className="flex items-baseline justify-between gap-2">
+                        <div key={turn.id} className="space-y-1.5 min-w-0">
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
                             <span className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                               {turn.speaker}{' '}
                               <span className="font-normal text-[var(--text-muted)]">
                                 · {turn.channel}
                               </span>
                             </span>
-                            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)]">
+                            <span className="font-mono text-[11px] tabular-nums text-[var(--text-muted)] shrink-0">
                               {turn.timestamp}
                             </span>
                           </div>
                           <p
-                            className={`text-[14px] leading-relaxed px-3.5 py-2.5 rounded-[8px] border ${
+                            className={`text-[14px] leading-relaxed px-3.5 py-2.5 rounded-[8px] border [overflow-wrap:anywhere] ${
                               isCounselor
                                 ? 'bg-[var(--bg-card)] border-[var(--border-primary)] text-[var(--text-primary)]'
                                 : 'bg-[var(--bg-secondary)] border-[var(--border-primary)] text-[var(--text-primary)]'
@@ -851,7 +887,7 @@ export default function LiveCopilotView({
                 {/* Live Turn Injection Bar */}
                 <form
                   onSubmit={handleInjectTurn}
-                  className="px-4 py-3 border-t border-[var(--border-primary)] bg-[var(--bg-secondary)] flex flex-wrap sm:flex-nowrap items-center gap-2"
+                  className="px-3.5 sm:px-4 py-3 border-t border-[var(--border-primary)] bg-[var(--bg-secondary)] flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
                 >
                   <select
                     value={manualSpeaker}
@@ -859,7 +895,7 @@ export default function LiveCopilotView({
                       setManualSpeaker(e.target.value as 'Counselor' | 'Student' | 'Parent')
                     }
                     aria-label="Speaker channel"
-                    className="ciq-select shrink-0"
+                    className="ciq-select w-full sm:w-auto shrink-0"
                   >
                     <option value="Student">Student (Ch 2)</option>
                     <option value="Parent">Parent (Ch 2)</option>
@@ -875,9 +911,9 @@ export default function LiveCopilotView({
                   <button
                     type="submit"
                     disabled={!manualInput.trim()}
-                    className="ciq-btn-primary shrink-0"
+                    className="ciq-btn-primary w-full sm:w-auto shrink-0"
                   >
-                    <Send className="w-3.5 h-3.5" />
+                    <Send className="w-3.5 h-3.5 shrink-0" />
                     Send
                   </button>
                 </form>
@@ -885,16 +921,16 @@ export default function LiveCopilotView({
 
               {/* Real-Time Co-Pilot Assist Column */}
               <div
-                className={
+                className={`${
                   compactPanel
-                    ? 'p-5 space-y-5 bg-[var(--bg-assistant)]'
-                    : 'lg:col-span-5 p-5 space-y-5 bg-[var(--bg-assistant)]'
-                }
+                    ? 'p-3.5 sm:p-5 space-y-5 bg-[var(--bg-assistant)]'
+                    : 'lg:col-span-5 p-3.5 sm:p-5 space-y-5 bg-[var(--bg-assistant)]'
+                } min-w-0 ${!compactPanel && mobilePaneTab === 'transcript' ? 'hidden lg:block' : ''}`}
               >
-                <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-primary)]">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[var(--border-primary)]">
+                  <div className="flex items-center gap-2 min-w-0">
                     <span
-                      className={`w-2 h-2 rounded-full ${isAssistLoading ? 'animate-pulse' : ''}`}
+                      className={`w-2 h-2 rounded-full shrink-0 ${isAssistLoading ? 'animate-pulse' : ''}`}
                       style={{ backgroundColor: 'var(--text-primary)' }}
                       aria-hidden="true"
                     />
@@ -916,14 +952,14 @@ export default function LiveCopilotView({
                 {/* Live Objection Alert */}
                 {liveAssist?.objectionAlert?.detected && (
                   <div
-                    className="p-3.5 rounded-[8px] border space-y-1.5"
+                    className="p-3.5 rounded-[8px] border space-y-1.5 min-w-0"
                     style={{
                       backgroundColor: 'var(--status-warning-bg)',
                       borderColor: 'var(--status-warning-border)',
                       color: 'var(--status-warning-text)',
                     }}
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="inline-flex items-center gap-1.5 font-mono text-[12px] font-bold">
                         <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         Objection — {liveAssist.objectionAlert.category}
@@ -932,10 +968,10 @@ export default function LiveCopilotView({
                         {liveAssist.objectionAlert.severity}
                       </span>
                     </div>
-                    <p className="text-[13px] leading-relaxed">
+                    <p className="text-[13px] leading-relaxed [overflow-wrap:anywhere]">
                       {liveAssist.objectionAlert.signal}
                     </p>
-                    <div className="pt-2 border-t border-[var(--border-primary)] text-[13px] text-[var(--text-primary)]">
+                    <div className="pt-2 border-t border-[var(--border-primary)] text-[13px] text-[var(--text-primary)] [overflow-wrap:anywhere]">
                       <span className="font-mono text-[11px] font-bold">Suggested response:</span>{' '}
                       {liveAssist.objectionAlert.suggestedCounter}
                     </div>
@@ -943,24 +979,24 @@ export default function LiveCopilotView({
                 )}
 
                 {/* Verified RAG Cue Cards */}
-                <div className="space-y-2.5">
+                <div className="space-y-2.5 min-w-0">
                   <div className="flex items-center gap-1.5 font-mono text-[12px] font-bold text-[var(--text-primary)]">
-                    <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
-                    Verified Knowledge Base Cue Cards
+                    <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
+                    <span>Verified Knowledge Base Cue Cards</span>
                   </div>
                   {liveAssist && liveAssist.cueCards.length > 0 ? (
                     <div className="divide-y divide-[var(--border-primary)] border border-[var(--border-primary)] rounded-[8px] bg-[var(--bg-kb-card)]">
                       {liveAssist.cueCards.map((card, idx) => (
-                        <div key={idx} className="p-3.5 space-y-1">
-                          <div className="flex items-baseline justify-between gap-2">
-                            <span className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
+                        <div key={idx} className="p-3.5 space-y-1 min-w-0">
+                          <div className="flex flex-wrap items-baseline justify-between gap-2">
+                            <span className="font-mono text-[12px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                               {card.title}
                             </span>
                             <span className="font-mono text-[11px] text-[var(--text-muted)] shrink-0">
                               {card.sourceRef}
                             </span>
                           </div>
-                          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed">
+                          <p className="text-[13px] text-[var(--text-secondary)] leading-relaxed [overflow-wrap:anywhere]">
                             {card.verifiedAnswer}
                           </p>
                         </div>
@@ -974,10 +1010,10 @@ export default function LiveCopilotView({
                 </div>
 
                 {/* Mandatory Counseling Checklist */}
-                <div className="space-y-2.5 pt-3 border-t border-[var(--border-primary)]">
-                  <div className="flex items-center justify-between">
+                <div className="space-y-2.5 pt-3 border-t border-[var(--border-primary)] min-w-0">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="inline-flex items-center gap-1.5 font-mono text-[12px] font-bold text-[var(--text-primary)]">
-                      <CheckSquare className="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+                      <CheckSquare className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
                       Mandatory Counseling Checklist
                     </span>
                     <span className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)]">
@@ -1013,7 +1049,7 @@ export default function LiveCopilotView({
                               {done && <Check className="w-3 h-3" />}
                             </span>
                             <span
-                              className={`text-[13px] ${
+                              className={`text-[13px] [overflow-wrap:anywhere] ${
                                 done
                                   ? 'text-[var(--text-primary)] font-medium'
                                   : 'text-[var(--text-secondary)]'

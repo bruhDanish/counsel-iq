@@ -96,10 +96,10 @@ export default function AnalysisReviewCard({
   return (
     <section className="ciq-card overflow-hidden">
       {/* Header strip */}
-      <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-        <div>
+      <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+        <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="font-mono text-[16px] font-bold text-[var(--text-primary)]">
+            <h3 className="font-mono text-[16px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
               Post-Call Structured Analysis — {student.name}
             </h3>
             <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] border border-[var(--border-primary)]">
@@ -144,9 +144,9 @@ export default function AnalysisReviewCard({
             </div>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="w-full xl:w-auto flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2.5 min-w-0">
           {students && students.length > 0 && onSelectStudentId && (
-            <div className="flex items-center gap-2">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full sm:w-auto">
               <label
                 htmlFor="review-target-student"
                 className="font-mono text-[12px] font-bold text-[var(--text-secondary)] whitespace-nowrap"
@@ -157,7 +157,7 @@ export default function AnalysisReviewCard({
                 id="review-target-student"
                 value={student.id}
                 onChange={(e) => onSelectStudentId(e.target.value)}
-                className="ciq-select"
+                className="ciq-select w-full sm:w-auto sm:max-w-[260px] min-w-0"
               >
                 {leadOptions.length > 0 && (
                   <optgroup label="New Enquiry / Leads">
@@ -182,31 +182,31 @@ export default function AnalysisReviewCard({
           )}
 
           {!saved ? (
-            <>
+            <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
               <button
                 type="button"
                 onClick={onDiscard}
-                className="ciq-btn-secondary"
+                className="ciq-btn-secondary flex-1 sm:flex-initial"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 Discard
               </button>
               <button
                 type="button"
                 onClick={handleConfirmSave}
-                className="ciq-btn-primary"
+                className="ciq-btn-primary flex-1 sm:flex-initial"
               >
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
                 Save Call Analysis to {student.name}
               </button>
-            </>
+            </div>
           ) : (
-            <div className="flex items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2.5">
               <span
                 className="inline-flex items-center gap-1.5 font-mono text-[12px] font-bold"
                 style={{ color: 'var(--status-success-text)' }}
               >
-                <Check className="w-4 h-4" />
+                <Check className="w-4 h-4 shrink-0" />
                 Saved to {student.name}&apos;s Profile
               </span>
               {onViewProfile && (
@@ -216,7 +216,7 @@ export default function AnalysisReviewCard({
                   className="ciq-btn-secondary !min-h-[34px] !px-3"
                 >
                   View Profile
-                  <ArrowUpRight className="w-3.5 h-3.5" />
+                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
                 </button>
               )}
             </div>
@@ -225,17 +225,17 @@ export default function AnalysisReviewCard({
       </div>
 
       {/* Key Signal Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)] border-b border-[var(--border-primary)] bg-[var(--bg-elevated)]">
-        <div className="px-6 py-4">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-[var(--border-primary)] border-b border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Lead Temperature</div>
           <div className="font-mono text-[15px] font-bold mt-1" style={tempStyle}>
             {analysis.leadTemperature}
           </div>
-          <p className="text-[12px] text-[var(--text-secondary)] mt-1 leading-snug">
+          <p className="text-[12px] text-[var(--text-secondary)] mt-1 leading-snug [overflow-wrap:anywhere]">
             {analysis.leadRationale}
           </p>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Sentiment Split</div>
           <div className="font-mono text-[14px] font-bold text-[var(--text-primary)] mt-1">
             Student: {analysis.studentSentiment}
@@ -244,7 +244,7 @@ export default function AnalysisReviewCard({
             Parent: {analysis.parentSentiment}
           </div>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Counselor Talk Ratio</div>
           <div className="font-mono text-[14px] font-bold text-[var(--text-primary)] mt-1 tabular-nums">
             {analysis.talkToListenRatio}% / {Math.max(0, 100 - analysis.talkToListenRatio)}%
@@ -255,7 +255,7 @@ export default function AnalysisReviewCard({
               : 'Balanced discovery pacing'}
           </div>
         </div>
-        <div className="px-6 py-4">
+        <div className="px-4 sm:px-6 py-4 min-w-0">
           <div className="font-mono text-[11px] text-[var(--text-muted)]">Empathy &amp; Discovery</div>
           <div className="font-mono text-[14px] font-bold text-[var(--text-primary)] mt-1 tabular-nums">
             {analysis.empathyScore} / 100
@@ -288,7 +288,7 @@ export default function AnalysisReviewCard({
       {/* Main 2-column Structured Remarks + Follow-up Generator */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)]">
         {/* Left: Structured CRM Remarks */}
-        <div className="lg:col-span-7 p-6 space-y-6">
+        <div className="lg:col-span-7 p-4 sm:p-6 space-y-6 min-w-0">
           <div>
             <div className="flex items-center justify-between mb-2">
               <label
@@ -412,7 +412,7 @@ export default function AnalysisReviewCard({
         </div>
 
         {/* Right: Follow-Up Plan + WhatsApp/Email Draft */}
-        <div className="lg:col-span-5 p-6 space-y-6 bg-[var(--bg-elevated)]">
+        <div className="lg:col-span-5 p-4 sm:p-6 space-y-6 bg-[var(--bg-elevated)] min-w-0">
           <div>
             <h4 className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
               Next Call Action Plan
@@ -444,7 +444,7 @@ export default function AnalysisReviewCard({
           </div>
 
           <div className="pt-5 border-t border-[var(--border-primary)]">
-            <div className="flex items-center justify-between gap-3 mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3">
               <h4 className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
                 Follow-Up Message Draft
               </h4>
@@ -478,8 +478,8 @@ export default function AnalysisReviewCard({
                   onChange={(e) => setWhatsappText(e.target.value)}
                   className="ciq-input w-full !h-auto py-2.5 leading-relaxed text-[14px]"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums [overflow-wrap:anywhere]">
                     {student.phone}
                   </span>
                   <button
@@ -511,8 +511,8 @@ export default function AnalysisReviewCard({
                   onChange={(e) => setEmailBody(e.target.value)}
                   className="ciq-input w-full !h-auto py-2.5 leading-relaxed text-[14px]"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono text-[11px] text-[var(--text-muted)] truncate">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-mono text-[11px] text-[var(--text-muted)] truncate max-w-full">
                     {student.email}
                   </span>
                   <button
@@ -535,28 +535,28 @@ export default function AnalysisReviewCard({
       </div>
 
       {/* Bottom Save Action Footer */}
-      <div className="px-6 py-3.5 border-t border-[var(--border-primary)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-3">
-        <div className="text-[13px] text-[var(--text-secondary)]">
+      <div className="px-4 sm:px-6 py-3.5 border-t border-[var(--border-primary)] bg-[var(--bg-elevated)] flex flex-wrap items-center justify-between gap-3">
+        <div className="text-[13px] text-[var(--text-secondary)] min-w-0 [overflow-wrap:anywhere]">
           Linked {student.profileCategory === 'lead' ? 'New Lead' : 'Existing Student'}:{' '}
           <span className="font-semibold text-[var(--text-primary)]">{student.name}</span> ({student.preferredCourse} · {student.campus})
         </div>
-        <div className="flex items-center gap-2.5 shrink-0">
+        <div className="w-full sm:w-auto flex flex-wrap items-center gap-2.5">
           {!saved ? (
             <>
               <button
                 type="button"
                 onClick={onDiscard}
-                className="ciq-btn-secondary"
+                className="ciq-btn-secondary flex-1 sm:flex-initial"
               >
-                <RotateCcw className="w-3.5 h-3.5" />
+                <RotateCcw className="w-3.5 h-3.5 shrink-0" />
                 Discard
               </button>
               <button
                 type="button"
                 onClick={handleConfirmSave}
-                className="ciq-btn-primary"
+                className="ciq-btn-primary flex-1 sm:flex-initial"
               >
-                <Save className="w-3.5 h-3.5" />
+                <Save className="w-3.5 h-3.5 shrink-0" />
                 Save Call Analysis for {student.name}
               </button>
             </>

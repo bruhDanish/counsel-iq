@@ -175,8 +175,8 @@ export default function FastApiBlueprintView() {
     <div className="space-y-6">
       {/* Header & Segmented Code Tabs */}
       <div className="ciq-card overflow-hidden">
-        <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col xl:flex-row xl:items-center xl:justify-between gap-4">
+          <div className="min-w-0">
             <h2 className="font-mono text-[16px] font-bold text-[var(--text-primary)]">
               24-Hour Python FastAPI + React Build Blueprint
             </h2>
@@ -185,7 +185,7 @@ export default function FastApiBlueprintView() {
             </p>
           </div>
 
-          <div className="ciq-segment flex-wrap">
+          <div className="ciq-segment w-full sm:w-auto grid grid-cols-2 sm:inline-flex">
             {(
               [
                 ['schedule', '24h Sprint & Repo'],
@@ -209,8 +209,8 @@ export default function FastApiBlueprintView() {
 
         {activeTab === 'schedule' && (
           <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)]">
-            <div className="lg:col-span-7 p-6 space-y-4">
-              <div className="flex items-baseline justify-between">
+            <div className="lg:col-span-7 p-4 sm:p-6 space-y-4 min-w-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
                   24-Hour Execution Checklist
                 </h3>
@@ -270,8 +270,8 @@ export default function FastApiBlueprintView() {
               </div>
             </div>
 
-            <div className="lg:col-span-5 p-6 space-y-3 bg-[var(--bg-elevated)]">
-              <div className="flex items-center justify-between">
+            <div className="lg:col-span-5 p-4 sm:p-6 space-y-3 bg-[var(--bg-elevated)] min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
                   Monorepo Folder Structure
                 </h3>
@@ -296,8 +296,8 @@ export default function FastApiBlueprintView() {
         )}
 
         {activeTab === 'fastapi' && (
-          <div className="p-6 space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="p-4 sm:p-6 space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
                 backend/app/main.py
               </div>
@@ -321,8 +321,8 @@ export default function FastApiBlueprintView() {
         )}
 
         {activeTab === 'schemas' && (
-          <div className="p-6 space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="p-4 sm:p-6 space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
                 backend/app/schemas.py (Pydantic v2)
               </div>
@@ -346,8 +346,8 @@ export default function FastApiBlueprintView() {
         )}
 
         {activeTab === 'audio' && (
-          <div className="p-6 space-y-3">
-            <div className="flex items-center justify-between">
+          <div className="p-4 sm:p-6 space-y-3 min-w-0">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
                 desktop-agent/capture_loopback.py (Zero-Cost Speaker Diarization)
               </div>

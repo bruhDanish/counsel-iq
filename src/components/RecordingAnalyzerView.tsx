@@ -315,8 +315,8 @@ export default function RecordingAnalyzerView({
   return (
     <div className="space-y-6">
       <div className="ciq-card overflow-hidden">
-        <div className="px-6 py-4 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-4">
-          <div>
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
+          <div className="min-w-0">
             <h2 className="font-mono text-[16px] font-bold text-[var(--text-primary)]">
               Analyze Past Call Recording or Transcript
             </h2>
@@ -324,7 +324,7 @@ export default function RecordingAnalyzerView({
               Upload legacy MP3, WAV, M4A, or WebM counseling recordings for Gemini Speech-to-Text transcription and structured CRM extraction.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full lg:w-auto">
             <label
               htmlFor="rec-student"
               className="font-mono text-[12px] font-bold text-[var(--text-secondary)] whitespace-nowrap"
@@ -335,7 +335,7 @@ export default function RecordingAnalyzerView({
               id="rec-student"
               value={selectedStudent.id}
               onChange={(e) => handleLinkedStudentChange(e.target.value)}
-              className="ciq-select"
+              className="ciq-select w-full sm:w-auto sm:max-w-[300px] min-w-0"
             >
               {students.some((s) => s.profileCategory === 'lead') && (
                 <optgroup label="New Enquiry / Leads">
@@ -365,7 +365,7 @@ export default function RecordingAnalyzerView({
 
         <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)]">
           {/* Left: Audio File Dropzone */}
-          <div className="lg:col-span-5 p-6 space-y-4">
+          <div className="lg:col-span-5 p-4 sm:p-6 space-y-4 min-w-0">
             <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
               1. Upload Audio Recording
             </div>
@@ -504,7 +504,7 @@ export default function RecordingAnalyzerView({
               </select>
             </div>
 
-            <div className="pt-3 border-t border-[var(--border-primary)] flex items-center justify-between gap-2">
+            <div className="pt-3 border-t border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-2">
               <span className="text-[12px] text-[var(--text-secondary)]">No audio file handy?</span>
               <button
                 type="button"
@@ -525,7 +525,7 @@ export default function RecordingAnalyzerView({
           </div>
 
           {/* Right: Transcript Editor + Analyze Trigger */}
-          <div className="lg:col-span-7 p-6 space-y-4">
+          <div className="lg:col-span-7 p-4 sm:p-6 space-y-4 min-w-0">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <label
                 htmlFor="rec-transcript"
@@ -649,31 +649,31 @@ export default function RecordingAnalyzerView({
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <p className="text-[12px] text-[var(--text-secondary)]">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <p className="text-[12px] text-[var(--text-secondary)] min-w-0">
                 Extracts structured remarks, parent/student sentiment, commitments, and WhatsApp follow-up draft.
               </p>
-              <div className="flex items-center gap-2 shrink-0">
+              <div className="w-full sm:w-auto flex flex-wrap items-center gap-2">
                 {isAnalyzing && (
                   <>
                     <button
                       type="button"
                       onClick={handlePauseAnalysis}
-                      className="ciq-btn-secondary"
+                      className="ciq-btn-secondary flex-1 sm:flex-initial"
                     >
-                      <Pause className="w-3.5 h-3.5" />
+                      <Pause className="w-3.5 h-3.5 shrink-0" />
                       Pause
                     </button>
                     <button
                       type="button"
                       onClick={handleCancelAnalysis}
-                      className="ciq-btn-secondary"
+                      className="ciq-btn-secondary flex-1 sm:flex-initial"
                       style={{
                         color: 'var(--status-danger-text)',
                         borderColor: 'var(--status-danger-border)',
                       }}
                     >
-                      <X className="w-3.5 h-3.5" />
+                      <X className="w-3.5 h-3.5 shrink-0" />
                       Cancel
                     </button>
                   </>
@@ -682,12 +682,12 @@ export default function RecordingAnalyzerView({
                   type="button"
                   onClick={handleAnalyze}
                   disabled={isAnalyzing || isTranscribing || transcript.trim().length < 20}
-                  className="ciq-btn-primary"
+                  className="ciq-btn-primary w-full sm:w-auto"
                 >
                   {isAnalyzing ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                   ) : (
-                    <Sparkles className="w-4 h-4" />
+                    <Sparkles className="w-4 h-4 shrink-0" />
                   )}
                   {isAnalyzing ? 'Running Structured Analysis...' : 'Run Structured Call Analysis'}
                 </button>
