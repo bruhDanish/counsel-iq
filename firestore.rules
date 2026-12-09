@@ -6,6 +6,10 @@ rules_version = '2';
 //
 // All user workspace data is strictly isolated under /users/{userId}.
 // No public or cross-user read/write access is permitted anywhere.
+// Disabled accounts (request.auth.token.disabled == true) are denied access.
+// Client writes are restricted to explicit field allowlists and explicitly
+// reject privilege-escalation fields (role, roles, admin, isAdmin,
+// institutionId, permissions, customClaims).
 //
 // 1. Collection: users
 //    Document ID: {userId} (must match request.auth.uid)
@@ -26,7 +30,7 @@ rules_version = '2';
 //      - name: string (required, 1..120 chars)
 //      - parentName: string (required, 0..120 chars)
 //      - phone: string (required, 0..40 chars)
-//      - email: string (required, 0..254 chars; may be '—' when omitted in UI)
+//      - email: string (required, 0..254 chars; '—', empty, or valid email format)
 //      - preferredCourse: string (required, 1..150 chars)
 //      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR')
 //      - assignedCounselor: string (required, 1..120 chars)
@@ -36,7 +40,7 @@ rules_version = '2';
 //      - studentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned')
 //      - parentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned' | 'Not Present')
 //      - preCallBrief: string (required, 0..3000 chars)
-//      - doNotPitch: list (required, max 25 items)
+//      - doNotPitch: list<string> (required, max 25 items, element 0 <= 500 chars)
 //      - nextFollowUp: string (required, 0..200 chars)
 //      - applicationDeadline: string (optional, 0..100 chars)
 //      - atRiskFlag: bool (required)
@@ -54,11 +58,11 @@ rules_version = '2';
 //      - source: string (required, 'Live Co-Pilot' | 'Uploaded Recording')
 //      - transcript: string (required, 0..100000 chars)
 //      - detectedLanguage: string (required, 1..100 chars)
-//      - summaryBullets: list (required, max 20 items)
-//      - studentInterests: list (required, max 30 items)
-//      - concernsAndObjections: list (required, max 30 items)
-//      - pendingQueries: list (required, max 30 items)
-//      - commitments: list (required, max 50 items)
+//      - summaryBullets: list<string> (required, max 20 items, element 0 <= 1000 chars)
+//      - studentInterests: list<string> (required, max 30 items, element 0 <= 300 chars)
+//      - concernsAndObjections: list<map> (required, max 30 items; keys: topic, detail, severity)
+//      - pendingQueries: list<string> (required, max 30 items, element 0 <= 1000 chars)
+//      - commitments: list<map> (required, max 50 items; keys: id, owner, promise, deadline, status, createdAt)
 //      - leadTemperature: string (required, 'Hot' | 'Warm' | 'Cold')
 //      - leadRationale: string (required, 0..1000 chars)
 //      - studentSentiment: string (required, 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned')
@@ -139,8 +143,31 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isAccountNotDisabled() {
+      return !('disabled' in request.auth.token && request.auth.token.disabled == true);
+    }
+
+    function hasValidInstitutionClaimIfPresent() {
+      return isAuthenticated()
+        && isAccountNotDisabled()
+        && (!('role' in request.auth.token)
+            || request.auth.token.role == null
+            || (request.auth.token.role is string && request.auth.token.role.size() <= 64))
+        && (!('institutionId' in request.auth.token)
+            || request.auth.token.institutionId == null
+            || (request.auth.token.institutionId is string && request.auth.token.institutionId.size() <= 128));
+    }
+
     function isOwner(userId) {
-      return isAuthenticated() && request.auth.uid == userId;
+      return request.auth != null
+        && request.auth.uid == userId
+        && hasValidInstitutionClaimIfPresent();
+    }
+
+    function hasNoPrivilegedFields(data) {
+      return !data.keys().hasAny([
+        'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims'
+      ]);
     }
 
     function uidUnchanged(userId) {
@@ -183,6 +210,44 @@ service cloud.firestore {
       return listVal is list && listVal.size() <= maxSize;
     }
 
+    function isValidStringList(listVal, maxSize, maxItemLen) {
+      return isValidList(listVal, maxSize)
+        && (listVal.size() == 0 || isStringWithLength(listVal[0], 0, maxItemLen));
+    }
+
+    function isValidConcernItem(item) {
+      let keys = ['topic', 'detail', 'severity'];
+      return item is map
+        && hasRequiredFields(item, keys)
+        && hasOnlyAllowedFields(item, keys)
+        && isStringWithLength(item.topic, 0, 200)
+        && isStringWithLength(item.detail, 0, 2000)
+        && isStringWithLength(item.severity, 1, 40);
+    }
+
+    function isValidConcernsList(listVal) {
+      return isValidList(listVal, 30)
+        && (listVal.size() == 0 || isValidConcernItem(listVal[0]));
+    }
+
+    function isValidCommitmentItem(item) {
+      let keys = ['id', 'owner', 'promise', 'deadline', 'status', 'createdAt'];
+      return item is map
+        && hasRequiredFields(item, keys)
+        && hasOnlyAllowedFields(item, keys)
+        && isStringWithLength(item.id, 1, 100)
+        && isStringWithLength(item.owner, 1, 100)
+        && isStringWithLength(item.promise, 0, 1000)
+        && isStringWithLength(item.deadline, 0, 120)
+        && item.status in ['Pending', 'Completed', 'Overdue']
+        && isStringWithLength(item.createdAt, 1, 60);
+    }
+
+    function isValidCommitmentsList(listVal) {
+      return isValidList(listVal, 50)
+        && (listVal.size() == 0 || isValidCommitmentItem(listVal[0]));
+    }
+
     function isNumberInRange(val, minVal, maxVal) {
       return val is number && val >= minVal && val <= maxVal;
     }
@@ -212,6 +277,7 @@ service cloud.firestore {
       let allowedFields = ['uid', 'email', 'displayName', 'photoURL', 'lastLoginAt', 'initializedAt', 'schemaVersion'];
       return hasRequiredFields(data, requiredFields)
         && hasOnlyAllowedFields(data, allowedFields)
+        && hasNoPrivilegedFields(data)
         && data.uid is string
         && data.uid == userId
         && isStringWithLength(data.email, 0, 320)
@@ -239,6 +305,7 @@ service cloud.firestore {
       ];
       return hasRequiredFields(data, requiredFields)
         && hasOnlyAllowedFields(data, allowedFields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.id, 1, 100)
         && data.id == studentId
         && (!('profileCategory' in data) || data.profileCategory in ['existing', 'lead'])
@@ -246,6 +313,7 @@ service cloud.firestore {
         && isStringWithLength(data.parentName, 0, 120)
         && isStringWithLength(data.phone, 0, 40)
         && isStringWithLength(data.email, 0, 254)
+        && (data.email == '—' || data.email.size() == 0 || isValidEmail(data.email))
         && isStringWithLength(data.preferredCourse, 1, 150)
         && isValidCampus(data.campus)
         && isStringWithLength(data.assignedCounselor, 1, 120)
@@ -255,7 +323,7 @@ service cloud.firestore {
         && isValidStudentSentiment(data.studentSentiment)
         && isValidParentSentiment(data.parentSentiment)
         && isStringWithLength(data.preCallBrief, 0, 3000)
-        && isValidList(data.doNotPitch, 25)
+        && isValidStringList(data.doNotPitch, 25, 500)
         && isStringWithLength(data.nextFollowUp, 0, 200)
         && (!('applicationDeadline' in data) || isStringWithLength(data.applicationDeadline, 0, 100))
         && data.atRiskFlag is bool
@@ -268,8 +336,8 @@ service cloud.firestore {
         && hasRequiredFields(fr, keys)
         && hasOnlyAllowedFields(fr, keys)
         && isStringWithLength(fr.bestTimeToCall, 0, 300)
-        && isValidList(fr.openingTalkingPoints, 20)
-        && isValidList(fr.avoidMentioning, 20);
+        && isValidStringList(fr.openingTalkingPoints, 20, 1000)
+        && isValidStringList(fr.avoidMentioning, 20, 500);
     }
 
     function isValidEmailDraft(ed) {
@@ -293,6 +361,7 @@ service cloud.firestore {
       ];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.id, 1, 100)
         && data.id == callId
         && isStringWithLength(data.studentId, 1, 100)
@@ -303,11 +372,11 @@ service cloud.firestore {
         && data.source in ['Live Co-Pilot', 'Uploaded Recording']
         && isStringWithLength(data.transcript, 0, 100000)
         && isStringWithLength(data.detectedLanguage, 1, 100)
-        && isValidList(data.summaryBullets, 20)
-        && isValidList(data.studentInterests, 30)
-        && isValidList(data.concernsAndObjections, 30)
-        && isValidList(data.pendingQueries, 30)
-        && isValidList(data.commitments, 50)
+        && isValidStringList(data.summaryBullets, 20, 1000)
+        && isValidStringList(data.studentInterests, 30, 300)
+        && isValidConcernsList(data.concernsAndObjections)
+        && isValidStringList(data.pendingQueries, 30, 1000)
+        && isValidCommitmentsList(data.commitments)
         && isValidLeadTemperature(data.leadTemperature)
         && isStringWithLength(data.leadRationale, 0, 1000)
         && isValidStudentSentiment(data.studentSentiment)
@@ -327,6 +396,7 @@ service cloud.firestore {
       let fields = ['id', 'campus', 'category', 'title', 'content', 'updatedAt'];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.id, 1, 100)
         && data.id == kbId
         && data.campus in ['Pune', 'Bengaluru', 'Delhi NCR', 'All Campuses']
@@ -340,6 +410,7 @@ service cloud.firestore {
       let fields = ['content', 'updatedAt'];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.content, 0, 50000)
         && data.updatedAt is timestamp;
     }
@@ -348,6 +419,7 @@ service cloud.firestore {
       let fields = ['noteId', 'studentId', 'content', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.noteId, 1, 100)
         && data.noteId == noteId
         && isStringWithLength(data.studentId, 1, 100)
@@ -369,6 +441,7 @@ service cloud.firestore {
       ];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isStringWithLength(data.notificationId, 1, 160)
         && data.notificationId == notificationId
         && data.userId is string
@@ -393,6 +466,7 @@ service cloud.firestore {
       let fields = ['followUpHoursBefore', 'deadlineDaysBefore', 'urgentDeadlineHoursBefore', 'updatedAt'];
       return hasRequiredFields(data, fields)
         && hasOnlyAllowedFields(data, fields)
+        && hasNoPrivilegedFields(data)
         && isNumberInRange(data.followUpHoursBefore, 1, 168)
         && isNumberInRange(data.deadlineDaysBefore, 1, 60)
         && isNumberInRange(data.urgentDeadlineHoursBefore, 1, 72)

@@ -13,7 +13,8 @@ import {
 import type { StudentNote, StudentProfile } from '../types';
 import { saveStudentNoteToDb, subscribeToStudentNoteInDb } from '../services/firestoreDb';
 
-const STUDENT_NOTES_STORAGE_KEY = 'counseliq_student_notes_v1';
+const DEMO_NOTES_STORAGE_KEY = 'counseliq_demo_student_notes_v1';
+const SESSION_DRAFT_PREFIX = 'counseliq_note_draft_';
 const NOTEPAD_OPEN_STORAGE_KEY = 'counseliq_notepad_open_v1';
 const NOTEPAD_POS_STORAGE_KEY = 'counseliq_notepad_pos_v1';
 const VIEWPORT_MARGIN = 12;
@@ -31,9 +32,37 @@ interface FloatingNotepadProps {
   userId?: string | null;
 }
 
-function loadLocalNotesMap(): Record<string, StudentNote> {
+function getSessionDraftKey(userId: string, studentId: string): string {
+  return `${SESSION_DRAFT_PREFIX}${userId}_${studentId}`;
+}
+
+function loadSessionDraft(userId: string, studentId: string): string | null {
   try {
-    const raw = localStorage.getItem(STUDENT_NOTES_STORAGE_KEY);
+    return sessionStorage.getItem(getSessionDraftKey(userId, studentId));
+  } catch {
+    return null;
+  }
+}
+
+function saveSessionDraft(userId: string, studentId: string, content: string): void {
+  try {
+    sessionStorage.setItem(getSessionDraftKey(userId, studentId), content);
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function clearSessionDraft(userId: string, studentId: string): void {
+  try {
+    sessionStorage.removeItem(getSessionDraftKey(userId, studentId));
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function loadDemoNotesMap(): Record<string, StudentNote> {
+  try {
+    const raw = localStorage.getItem(DEMO_NOTES_STORAGE_KEY);
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, StudentNote>;
     return parsed && typeof parsed === 'object' ? parsed : {};
@@ -42,27 +71,25 @@ function loadLocalNotesMap(): Record<string, StudentNote> {
   }
 }
 
-function saveLocalNoteRecord(
+function saveDemoNoteRecord(
   studentId: string,
   content: string,
-  userId: string | null | undefined,
   updatedAt?: string
 ) {
   try {
-    const map = loadLocalNotesMap();
+    const map = loadDemoNotesMap();
     const existing = map[studentId];
     const nowIso = updatedAt ?? new Date().toISOString();
-    const actor = userId || 'local-demo';
     map[studentId] = {
       noteId: 'primary',
       studentId,
       content,
       createdAt: existing?.createdAt ?? nowIso,
       updatedAt: nowIso,
-      createdBy: existing?.createdBy ?? actor,
-      updatedBy: actor,
+      createdBy: existing?.createdBy ?? 'local-demo',
+      updatedBy: 'local-demo',
     };
-    localStorage.setItem(STUDENT_NOTES_STORAGE_KEY, JSON.stringify(map));
+    localStorage.setItem(DEMO_NOTES_STORAGE_KEY, JSON.stringify(map));
   } catch {
     // Ignore storage quota errors
   }
@@ -96,13 +123,13 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
   });
 
   const [notes, setNotes] = useState<string>(() => {
-    if (!studentId) return '';
-    return loadLocalNotesMap()[studentId]?.content ?? '';
+    if (!studentId || userId) return '';
+    return loadDemoNotesMap()[studentId]?.content ?? '';
   });
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('idle');
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(() => {
-    if (!studentId) return null;
-    return loadLocalNotesMap()[studentId]?.updatedAt ?? null;
+    if (!studentId || userId) return null;
+    return loadDemoNotesMap()[studentId]?.updatedAt ?? null;
   });
   const [saveError, setSaveError] = useState<string | null>(null);
 
@@ -135,6 +162,7 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
   }, []);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const activeUserIdRef = useRef<string | null | undefined>(userId);
   const activeStudentIdRef = useRef<string>(studentId);
   const draftsRef = useRef<Record<string, string>>({});
   const dirtyStudentsRef = useRef<Set<string>>(new Set());
@@ -173,10 +201,8 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
       const contentToSave = draftsRef.current[targetStudentId] ?? '';
       const seqAtStart = seqByStudentRef.current[targetStudentId] ?? 0;
 
-      // Always persist locally so temporary offline interruptions never lose typed content
-      saveLocalNoteRecord(targetStudentId, contentToSave, userId);
-
       if (!userId) {
+        saveDemoNoteRecord(targetStudentId, contentToSave);
         dirtyStudentsRef.current.delete(targetStudentId);
         const nowIso = new Date().toISOString();
         statusByStudentRef.current[targetStudentId] = 'saved';
@@ -186,32 +212,58 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
         return;
       }
 
+      // Keep temporary unsaved draft scoped to userId+studentId in sessionStorage only during flight
+      saveSessionDraft(userId, targetStudentId, contentToSave);
+
       statusByStudentRef.current[targetStudentId] = 'saving';
       errorByStudentRef.current[targetStudentId] = null;
       syncUiIfActive(targetStudentId);
 
       try {
         await saveStudentNoteToDb(userId, targetStudentId, contentToSave, 'primary');
+        if (activeUserIdRef.current !== userId) return;
         if ((seqByStudentRef.current[targetStudentId] ?? 0) === seqAtStart) {
           dirtyStudentsRef.current.delete(targetStudentId);
+          clearSessionDraft(userId, targetStudentId);
           const nowIso = new Date().toISOString();
-          saveLocalNoteRecord(targetStudentId, contentToSave, userId, nowIso);
           statusByStudentRef.current[targetStudentId] = 'saved';
           lastSavedByStudentRef.current[targetStudentId] = nowIso;
           errorByStudentRef.current[targetStudentId] = null;
           syncUiIfActive(targetStudentId);
         }
       } catch (err) {
+        if (activeUserIdRef.current !== userId) return;
         if ((seqByStudentRef.current[targetStudentId] ?? 0) === seqAtStart) {
           statusByStudentRef.current[targetStudentId] = 'error';
           errorByStudentRef.current[targetStudentId] =
-            err instanceof Error ? err.message : 'Unable to save note. Draft kept locally.';
+            err instanceof Error ? err.message : 'Unable to save note. Draft kept in session.';
           syncUiIfActive(targetStudentId);
         }
       }
     },
     [syncUiIfActive, userId]
   );
+
+  // Clear all in-memory note buffers when authenticated user changes or signs out
+  useEffect(() => {
+    if (activeUserIdRef.current !== userId) {
+      for (const pendingId of Object.keys(timersRef.current)) {
+        window.clearTimeout(timersRef.current[pendingId]);
+        delete timersRef.current[pendingId];
+      }
+      draftsRef.current = {};
+      dirtyStudentsRef.current.clear();
+      seqByStudentRef.current = {};
+      statusByStudentRef.current = {};
+      lastSavedByStudentRef.current = {};
+      errorByStudentRef.current = {};
+      activeUserIdRef.current = userId;
+      setNotes('');
+      setSaveStatus('idle');
+      setLastSavedAt(null);
+      setSaveError(null);
+    }
+  }, [userId]);
 
   // Switch active student safely: flush pending edits for previous student, never show stale notes
   useEffect(() => {
@@ -232,20 +284,28 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
       return;
     }
 
-    const localRecord = loadLocalNotesMap()[studentId];
     const hasPendingLocalDraft = dirtyStudentsRef.current.has(studentId);
+    const sessionDraft = userId ? loadSessionDraft(userId, studentId) : null;
 
     if (hasPendingLocalDraft && draftsRef.current[studentId] !== undefined) {
       setNotes(draftsRef.current[studentId]);
       setSaveStatus(statusByStudentRef.current[studentId] ?? 'saving');
-      setLastSavedAt(lastSavedByStudentRef.current[studentId] ?? localRecord?.updatedAt ?? null);
+      setLastSavedAt(lastSavedByStudentRef.current[studentId] ?? null);
       setSaveError(errorByStudentRef.current[studentId] ?? null);
+    } else if (userId && sessionDraft !== null) {
+      draftsRef.current[studentId] = sessionDraft;
+      dirtyStudentsRef.current.add(studentId);
+      setNotes(sessionDraft);
+      setSaveStatus('error');
+      setLastSavedAt(null);
+      setSaveError('Unsaved session draft restored — click Retry to sync.');
     } else if (!userId) {
-      const content = localRecord?.content ?? '';
+      const demoRecord = loadDemoNotesMap()[studentId];
+      const content = demoRecord?.content ?? '';
       draftsRef.current[studentId] = content;
       setNotes(content);
-      setSaveStatus(localRecord?.updatedAt ? 'saved' : 'idle');
-      setLastSavedAt(localRecord?.updatedAt ?? null);
+      setSaveStatus(demoRecord?.updatedAt ? 'saved' : 'idle');
+      setLastSavedAt(demoRecord?.updatedAt ?? null);
       setSaveError(null);
     } else {
       // Clear previous student's text immediately while fetching the new student's remote note
@@ -261,7 +321,7 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
       userId,
       studentId,
       (remoteNote) => {
-        if (activeStudentIdRef.current !== studentId) return;
+        if (activeUserIdRef.current !== userId || activeStudentIdRef.current !== studentId) return;
         // Never overwrite active unsaved local typing with an older remote snapshot
         if (dirtyStudentsRef.current.has(studentId)) return;
 
@@ -270,7 +330,6 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
         setNotes(nextContent);
 
         if (remoteNote) {
-          saveLocalNoteRecord(studentId, nextContent, userId, remoteNote.updatedAt);
           statusByStudentRef.current[studentId] = 'saved';
           lastSavedByStudentRef.current[studentId] = remoteNote.updatedAt;
           setSaveStatus('saved');
@@ -284,13 +343,7 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
         setSaveError(null);
       },
       (err) => {
-        if (activeStudentIdRef.current !== studentId) return;
-        const fallback = loadLocalNotesMap()[studentId];
-        if (fallback) {
-          draftsRef.current[studentId] = fallback.content;
-          setNotes(fallback.content);
-          setLastSavedAt(fallback.updatedAt);
-        }
+        if (activeUserIdRef.current !== userId || activeStudentIdRef.current !== studentId) return;
         setSaveStatus('error');
         setSaveError(err.message || 'Failed to load saved note from Firestore.');
       },
@@ -376,7 +429,11 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
     dirtyStudentsRef.current.add(studentId);
     seqByStudentRef.current[studentId] = (seqByStudentRef.current[studentId] ?? 0) + 1;
 
-    saveLocalNoteRecord(studentId, nextValue, userId);
+    if (userId) {
+      saveSessionDraft(userId, studentId, nextValue);
+    } else {
+      saveDemoNoteRecord(studentId, nextValue);
+    }
 
     statusByStudentRef.current[studentId] = 'saving';
     errorByStudentRef.current[studentId] = null;

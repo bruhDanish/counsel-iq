@@ -1,0 +1,475 @@
+import crypto from 'crypto';
+import type { NextFunction, Request, Response } from 'express';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import { z } from 'zod';
+
+// =============================================================================
+// Request ID & CORS
+// =============================================================================
+
+export function attachRequestId(req: Request, res: Response, next: NextFunction): void {
+  const reqId = crypto.randomUUID();
+  req.requestId = reqId;
+  res.setHeader('X-Request-Id', reqId);
+  next();
+}
+
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>();
+  const rawList = process.env.ALLOWED_ORIGINS ?? '';
+  for (const entry of rawList.split(',')) {
+    const trimmed = entry.trim().replace(/\/+$/, '');
+    if (trimmed) origins.add(trimmed);
+  }
+
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl && /^https?:\/\//i.test(appUrl)) {
+    try {
+      origins.add(new URL(appUrl).origin);
+    } catch {
+      // Ignore invalid APP_URL
+    }
+  }
+
+  const railwayDomain = process.env.RAILWAY_PUBLIC_DOMAIN?.trim();
+  if (railwayDomain) {
+    origins.add(`https://${railwayDomain}`);
+  }
+
+  if (process.env.NODE_ENV !== 'production') {
+    const port = Number(process.env.PORT) || 3000;
+    origins.add(`http://localhost:${port}`);
+    origins.add(`http://127.0.0.1:${port}`);
+  }
+
+  return origins;
+}
+
+export function corsGuard(req: Request, res: Response, next: NextFunction): void {
+  const origin = req.headers.origin;
+  if (!origin) {
+    next();
+    return;
+  }
+
+  const allowed = getAllowedOrigins();
+  const hostHeader = req.headers.host;
+  const isSameHost =
+    Boolean(hostHeader) &&
+    (origin === `https://${hostHeader}` ||
+      (process.env.NODE_ENV !== 'production' && origin === `http://${hostHeader}`));
+
+  if (isSameHost || allowed.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+    return;
+  }
+
+  res.status(403).json({
+    error: 'Origin is not permitted by CORS policy.',
+    requestId: req.requestId,
+  });
+}
+
+// =============================================================================
+// Rate Limiters (Per-User when authenticated, normalized IPv4/IPv6 fallback)
+// =============================================================================
+
+function userOrIpKey(req: Request): string {
+  if (req.authUser?.uid) {
+    return `uid:${req.authUser.uid}`;
+  }
+  return `ip:${ipKeyGenerator(req.ip ?? '127.0.0.1')}`;
+}
+
+export const generalApiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 120,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip ?? '127.0.0.1')}`,
+  message: { error: 'Too many requests from this IP. Please retry in a few minutes.' },
+});
+
+export const aiTextLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 45,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'AI analysis rate limit exceeded. Please wait briefly before retrying.' },
+});
+
+export const audioTranscribeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Audio transcription rate limit exceeded. Please wait briefly before retrying.' },
+});
+
+export const adminEndpointLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 30,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Administrator API rate limit exceeded.' },
+});
+
+// =============================================================================
+// Input Validation Schemas (Strict — rejects unexpected fields)
+// =============================================================================
+
+const knowledgeItemSchema = z
+  .object({
+    id: z.string().trim().min(1).max(100),
+    campus: z.string().trim().min(1).max(60),
+    category: z.string().trim().min(1).max(60),
+    title: z.string().trim().min(1).max(250),
+    content: z.string().trim().min(1).max(10000),
+    updatedAt: z.string().trim().max(60).optional(),
+  })
+  .passthrough();
+
+const checklistItemSchema = z
+  .object({
+    id: z.string().trim().min(1).max(80),
+    label: z.string().trim().min(1).max(250),
+  })
+  .strict();
+
+const studentContextSchema = z
+  .object({
+    id: z.string().trim().max(100).optional(),
+    name: z.string().trim().max(120).optional(),
+    parentName: z.string().trim().max(120).optional(),
+    preferredCourse: z.string().trim().max(150).optional(),
+    campus: z.string().trim().max(60).optional(),
+    assignedCounselor: z.string().trim().max(120).optional(),
+    leadStatus: z.string().trim().max(30).optional(),
+    preferredLanguage: z.string().trim().max(80).optional(),
+  })
+  .strip()
+  .optional()
+  .nullable();
+
+export const liveAssistRequestSchema = z
+  .object({
+    transcriptLines: z
+      .array(
+        z
+          .object({
+            speaker: z.enum(['Counselor', 'Student', 'Parent']),
+            text: z.string().trim().min(1).max(2000),
+          })
+          .strict()
+      )
+      .min(1)
+      .max(120),
+    knowledgeBase: z.array(knowledgeItemSchema).max(100).default([]),
+    checklistItems: z.array(checklistItemSchema).max(50).default([]),
+    studentContext: studentContextSchema,
+  })
+  .strict();
+
+const callerContextSchema = z
+  .object({
+    callDirection: z.string().trim().max(80),
+    contextSummary: z.string().trim().max(1000),
+    speakers: z
+      .array(
+        z
+          .object({
+            speakerLabel: z.enum(['Counselor', 'Student', 'Parent']),
+            detectedName: z.string().trim().max(120),
+            confidence: z.enum(['High', 'Medium', 'Low']),
+            evidence: z.string().trim().max(400),
+          })
+          .strict()
+      )
+      .max(10),
+  })
+  .strict()
+  .optional()
+  .nullable();
+
+export const analyzeCallRequestSchema = z
+  .object({
+    transcript: z.string().trim().min(10).max(100000),
+    studentContext: studentContextSchema,
+    previousStudentContext: studentContextSchema,
+    counselorName: z.string().trim().max(120).optional(),
+    knowledgeBase: z.array(knowledgeItemSchema).max(100).default([]),
+    callerContext: callerContextSchema,
+  })
+  .strict();
+
+export const ALLOWED_AUDIO_MIME_TYPES = new Set([
+  'audio/mpeg',
+  'audio/mp4',
+  'audio/wav',
+  'audio/webm',
+  'audio/ogg',
+  'audio/aac',
+  'audio/flac',
+]);
+
+export const transcribeRequestSchema = z
+  .object({
+    mimeType: z.string().trim().min(1).max(100),
+    base64Audio: z.string().trim().min(16).max(25_000_000),
+    studentContext: studentContextSchema,
+    counselorName: z.string().trim().max(120).optional(),
+    knowledgeBase: z.array(knowledgeItemSchema).max(100).default([]),
+    speakerHint: z.string().trim().max(500).optional(),
+    defaultSpeaker: z.enum(['Counselor', 'Student', 'Parent']).optional(),
+    isLiveSegment: z.boolean().optional(),
+  })
+  .strict();
+
+export const followupPlanRequestSchema = z
+  .object({
+    student: z
+      .object({
+        id: z.string().trim().min(1).max(100).optional(),
+        name: z.string().trim().min(1).max(120),
+        parentName: z.string().trim().max(120).default(''),
+        preferredCourse: z.string().trim().max(150).default(''),
+        campus: z.string().trim().max(60).default(''),
+        leadStatus: z.string().trim().max(30).default('Warm'),
+        preferredLanguage: z.string().trim().max(80).default('English'),
+      })
+      .strip(),
+    calls: z
+      .array(
+        z
+          .object({
+            date: z.string().trim().max(60),
+            summaryBullets: z.array(z.string().max(1000)).max(20).default([]),
+            pendingQueries: z.array(z.string().max(1000)).max(30).default([]),
+            commitments: z
+              .array(
+                z
+                  .object({
+                    promise: z.string().max(1000),
+                    status: z.string().max(40),
+                  })
+                  .strip()
+              )
+              .max(50)
+              .default([]),
+          })
+          .strip()
+      )
+      .max(50),
+  })
+  .strict();
+
+// =============================================================================
+// Audio Binary Signature & MIME Validation
+// =============================================================================
+
+export function normalizeAudioMimeType(rawMime: string): string {
+  const base = rawMime.split(';')[0].trim().toLowerCase();
+  if (base === 'audio/x-m4a' || base === 'audio/m4a') return 'audio/mp4';
+  if (base === 'audio/x-wav' || base === 'audio/wave') return 'audio/wav';
+  if (base === 'audio/mp3') return 'audio/mpeg';
+  return base;
+}
+
+const MAX_AUDIO_BYTES = 18 * 1024 * 1024;
+const MIN_AUDIO_BYTES = 64;
+
+function matchesAudioSignature(buf: Buffer, mime: string): boolean {
+  if (buf.length < 12) return false;
+
+  // Reject obvious non-audio / dangerous file magic headers immediately
+  const headAscii = buf.subarray(0, 16).toString('utf8').trimStart().toLowerCase();
+  if (
+    (buf[0] === 0x4d && buf[1] === 0x5a) || // PE/MZ executable
+    (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) || // ELF
+    (buf[0] === 0x23 && buf[1] === 0x21) || // Shebang script (#!)
+    (buf[0] === 0x50 && buf[1] === 0x4b && buf[2] === 0x03 && buf[3] === 0x04) || // ZIP/DOCX/JAR
+    headAscii.startsWith('%pdf-') ||
+    headAscii.startsWith('<!doctype') ||
+    headAscii.startsWith('<html') ||
+    headAscii.startsWith('<script') ||
+    headAscii.startsWith('<svg') ||
+    headAscii.startsWith('<?xml')
+  ) {
+    return false;
+  }
+
+  switch (mime) {
+    case 'audio/wav':
+      return (
+        buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+        buf.subarray(8, 12).toString('ascii') === 'WAVE'
+      );
+    case 'audio/ogg':
+      return buf.subarray(0, 4).toString('ascii') === 'OggS';
+    case 'audio/flac':
+      return buf.subarray(0, 4).toString('ascii') === 'fLaC';
+    case 'audio/webm':
+      // EBML header: 1A 45 DF A3
+      return buf[0] === 0x1a && buf[1] === 0x45 && buf[2] === 0xdf && buf[3] === 0xa3;
+    case 'audio/mp4':
+      // ISO Base Media File Format: "ftyp" at byte offset 4
+      return buf.subarray(4, 8).toString('ascii') === 'ftyp';
+    case 'audio/mpeg':
+      // ID3 tag or MPEG audio frame sync (0xFF 0xE0)
+      return (
+        buf.subarray(0, 3).toString('ascii') === 'ID3' ||
+        (buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0)
+      );
+    case 'audio/aac':
+      // ADTS frame sync (0xFF 0xF0) or ADIF header
+      return (
+        buf.subarray(0, 4).toString('ascii') === 'ADIF' ||
+        (buf[0] === 0xff && (buf[1] & 0xf0) === 0xf0)
+      );
+    default:
+      return false;
+  }
+}
+
+export function validateAudioPayload(
+  rawMime: string,
+  base64Audio: string
+): { ok: true; mimeType: string; byteLength: number } | { ok: false; error: string } {
+  const normalizedMime = normalizeAudioMimeType(rawMime);
+  if (!ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)) {
+    return {
+      ok: false,
+      error: `Unsupported audio format "${normalizedMime || 'unknown'}". Supported formats: MP3, WAV, M4A/MP4, WebM, OGG, AAC, FLAC.`,
+    };
+  }
+
+  const stripped = base64Audio.replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(stripped) || stripped.length % 4 !== 0) {
+    return { ok: false, error: 'Malformed base64 audio payload.' };
+  }
+
+  const buffer = Buffer.from(stripped, 'base64');
+  if (buffer.length < MIN_AUDIO_BYTES) {
+    return { ok: false, error: 'Audio payload is too small or empty.' };
+  }
+  if (buffer.length > MAX_AUDIO_BYTES) {
+    return { ok: false, error: 'Decoded audio file exceeds the 18 MB maximum limit.' };
+  }
+
+  if (!matchesAudioSignature(buffer, normalizedMime)) {
+    return {
+      ok: false,
+      error: 'Uploaded file signature does not match a valid supported audio container.',
+    };
+  }
+
+  return { ok: true, mimeType: normalizedMime, byteLength: buffer.length };
+}
+
+// =============================================================================
+// LLM PII Minimization & Prompt Boundary Helpers
+// =============================================================================
+
+export function sanitizeStudentContextForLlm(
+  ctx: z.infer<typeof studentContextSchema>
+): Record<string, string> {
+  if (!ctx) return {};
+  const out: Record<string, string> = {};
+  if (ctx.name) out.name = ctx.name;
+  if (ctx.parentName) out.parentName = ctx.parentName;
+  if (ctx.preferredCourse) out.preferredCourse = ctx.preferredCourse;
+  if (ctx.campus) out.campus = ctx.campus;
+  if (ctx.assignedCounselor) out.assignedCounselor = ctx.assignedCounselor;
+  if (ctx.leadStatus) out.leadStatus = ctx.leadStatus;
+  if (ctx.preferredLanguage) out.preferredLanguage = ctx.preferredLanguage;
+  // Intentionally omits phone, email, and other contact PII
+  return out;
+}
+
+export function wrapUntrustedText(label: string, text: string): string {
+  const safeText = text
+    .replace(/<\/untrusted_data>/gi, '&lt;/untrusted_data&gt;')
+    .replace(/<untrusted_data/gi, '&lt;untrusted_data');
+  return `<untrusted_data label="${label}">\n${safeText}\n</untrusted_data>`;
+}
+
+// =============================================================================
+// LLM Output Validation Schemas
+// =============================================================================
+
+export const liveAssistOutputSchema = z.object({
+  cueCards: z.array(
+    z.object({
+      title: z.string(),
+      verifiedAnswer: z.string(),
+      sourceRef: z.string(),
+    })
+  ),
+  objectionAlert: z.object({
+    detected: z.boolean(),
+    category: z.string(),
+    severity: z.string(),
+    signal: z.string(),
+    suggestedCounter: z.string(),
+  }),
+  coveredChecklistIds: z.array(z.string()),
+  detectedLanguage: z.string(),
+});
+
+export const analyzeCallOutputSchema = z.object({
+  summaryBullets: z.array(z.string()),
+  studentInterests: z.array(z.string()),
+  concernsAndObjections: z.array(
+    z.object({
+      topic: z.string(),
+      detail: z.string(),
+      severity: z.string(),
+    })
+  ),
+  pendingQueries: z.array(z.string()),
+  commitmentsMade: z.array(
+    z.object({
+      owner: z.string(),
+      promise: z.string(),
+      deadline: z.string(),
+    })
+  ),
+  leadTemperature: z.string(),
+  leadRationale: z.string(),
+  studentSentiment: z.string(),
+  parentSentiment: z.string(),
+  detectedLanguage: z.string(),
+  talkToListenRatio: z.number(),
+  empathyScore: z.number(),
+  followupRecommendations: z.object({
+    bestTimeToCall: z.string(),
+    openingTalkingPoints: z.array(z.string()),
+    avoidMentioning: z.array(z.string()),
+  }),
+  whatsappDraft: z.string(),
+  emailDraft: z.object({
+    subject: z.string(),
+    body: z.string(),
+  }),
+  atRiskFlag: z.boolean(),
+  atRiskReason: z.string(),
+});
+
+export const followupPlanOutputSchema = z.object({
+  thirtySecondBrief: z.string(),
+  priorityTalkingPoints: z.array(z.string()),
+  unresolvedBlockers: z.array(z.string()),
+  doNotPitch: z.array(z.string()),
+  recommendedWindow: z.string(),
+});

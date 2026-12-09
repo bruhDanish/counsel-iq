@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
   createUserWithEmailAndPassword,
+  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
@@ -51,6 +52,20 @@ function formatFirebaseAuthError(err: unknown): string {
 }
 
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
+
+const PUBLIC_SIGNUP_ENABLED =
+  import.meta.env.VITE_PUBLIC_SIGNUP_ENABLED?.trim().toLowerCase() !== 'false';
+
+const ALLOWED_SIGNUP_DOMAINS = (import.meta.env.VITE_ALLOWED_EMAIL_DOMAINS ?? '')
+  .split(',')
+  .map((d: string) => d.trim().toLowerCase())
+  .filter(Boolean);
+
+function isEmailAllowedForSignup(rawEmail: string): boolean {
+  if (ALLOWED_SIGNUP_DOMAINS.length === 0) return true;
+  const domain = rawEmail.trim().toLowerCase().split('@')[1] ?? '';
+  return ALLOWED_SIGNUP_DOMAINS.includes(domain);
+}
 
 export default function AuthScreen({
   onContinueLocalDemo,
@@ -133,6 +148,10 @@ export default function AuthScreen({
 
   const switchMode = (nextMode: 'signin' | 'signup' | 'reset') => {
     if (isSubmitting || illuminated) return;
+    if (nextMode === 'signup' && !PUBLIC_SIGNUP_ENABLED) {
+      setErrorMsg('Self-service account creation is disabled. Please contact your institution administrator.');
+      return;
+    }
     setMode(nextMode);
     setErrorMsg(null);
     setInfoMsg(null);
@@ -144,6 +163,20 @@ export default function AuthScreen({
 
     setErrorMsg(null);
     setInfoMsg(null);
+
+    if (mode === 'signup') {
+      if (!PUBLIC_SIGNUP_ENABLED) {
+        setErrorMsg('Self-service account creation is disabled by administrator policy.');
+        return;
+      }
+      if (!isEmailAllowedForSignup(email)) {
+        setErrorMsg(
+          `Registration is restricted to approved institutional domains (${ALLOWED_SIGNUP_DOMAINS.join(', ')}).`
+        );
+        return;
+      }
+    }
+
     setIsSubmitting(true);
 
     try {
@@ -155,6 +188,7 @@ export default function AuthScreen({
         if (displayName.trim()) {
           await updateProfile(cred.user, { displayName: displayName.trim() });
         }
+        await sendEmailVerification(cred.user).catch(() => {});
         setAuthSuccess(true);
       } else {
         await sendPasswordResetEmail(auth, email.trim());
@@ -295,46 +329,52 @@ VITE_FIREBASE_APP_ID="..."`}
           ) : (
             <div className="p-4 sm:p-6 space-y-5 bg-transparent">
               {/* Animated Mode Switcher */}
-              <motion.div
-                initial={{ opacity: 0, y: 6 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.3, delay: 0.12, ease: EASE_OUT }}
-                className="relative grid grid-cols-2 p-1 bg-[var(--bg-auth-glass-segment)] border border-[var(--border-primary)] rounded-[10px]"
-                role="tablist"
-                aria-label="Authentication mode"
-              >
-                {(
-                  [
-                    ['signin', 'Sign In'],
-                    ['signup', 'Create Account'],
-                  ] as const
-                ).map(([key, label]) => {
-                  const active = mode === key || (mode === 'reset' && key === 'signin');
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      role="tab"
-                      aria-selected={active}
-                      onClick={() => switchMode(key)}
-                      className={`relative z-10 py-2 font-mono text-[12px] rounded-[7px] transition-colors ${
-                        active
-                          ? 'font-bold text-[var(--btn-primary-text)]'
-                          : 'font-normal text-[var(--text-auth-muted)] hover:text-[var(--text-primary)]'
-                      }`}
-                    >
-                      {active && (
-                        <motion.span
-                          layoutId="auth-active-tab"
-                          transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                          className="absolute inset-0 rounded-[7px] bg-[var(--btn-primary-bg)] -z-10"
-                        />
-                      )}
-                      {label}
-                    </button>
-                  );
-                })}
-              </motion.div>
+              {PUBLIC_SIGNUP_ENABLED ? (
+                <motion.div
+                  initial={{ opacity: 0, y: 6 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.3, delay: 0.12, ease: EASE_OUT }}
+                  className="relative grid grid-cols-2 p-1 bg-[var(--bg-auth-glass-segment)] border border-[var(--border-primary)] rounded-[10px]"
+                  role="tablist"
+                  aria-label="Authentication mode"
+                >
+                  {(
+                    [
+                      ['signin', 'Sign In'],
+                      ['signup', 'Create Account'],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const active = mode === key || (mode === 'reset' && key === 'signin');
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        role="tab"
+                        aria-selected={active}
+                        onClick={() => switchMode(key)}
+                        className={`relative z-10 py-2 font-mono text-[12px] rounded-[7px] transition-colors ${
+                          active
+                            ? 'font-bold text-[var(--btn-primary-text)]'
+                            : 'font-normal text-[var(--text-auth-muted)] hover:text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="auth-active-tab"
+                            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
+                            className="absolute inset-0 rounded-[7px] bg-[var(--btn-primary-bg)] -z-10"
+                          />
+                        )}
+                        {label}
+                      </button>
+                    );
+                  })}
+                </motion.div>
+              ) : (
+                <div className="px-3 py-2 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-auth-glass-segment)] font-mono text-[11px] text-[var(--text-auth-muted)] text-center">
+                  Authorized Counselor Sign-In (Admin-Provisioned Access)
+                </div>
+              )}
 
               {/* Form */}
               <motion.form

@@ -76,13 +76,38 @@ type NavTab =
   | 'blueprint'
   | 'notifications';
 
-const STORAGE_KEYS = {
-  students: 'counseliq_students_v1',
-  calls: 'counseliq_calls_v1',
-  kb: 'counseliq_kb_v1',
-  notifications: 'counseliq_notifications_v1',
-  notificationSettings: 'counseliq_notification_settings_v1',
+const DEMO_STORAGE_KEYS = {
+  students: 'counseliq_demo_students_v1',
+  calls: 'counseliq_demo_calls_v1',
+  kb: 'counseliq_demo_kb_v1',
+  notifications: 'counseliq_demo_notifications_v1',
+  notificationSettings: 'counseliq_demo_notification_settings_v1',
 };
+
+const LEGACY_UNSCOPED_KEYS = [
+  'counseliq_students_v1',
+  'counseliq_calls_v1',
+  'counseliq_kb_v1',
+  'counseliq_notifications_v1',
+  'counseliq_notification_settings_v1',
+  'counseliq_student_notes_v1',
+];
+
+function clearSensitiveBrowserStorage() {
+  try {
+    for (const key of LEGACY_UNSCOPED_KEYS) {
+      localStorage.removeItem(key);
+    }
+    for (let i = sessionStorage.length - 1; i >= 0; i--) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith('counseliq_note_draft_')) {
+        sessionStorage.removeItem(k);
+      }
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+}
 
 function loadStored<T>(key: string, fallback: T): T {
   try {
@@ -160,34 +185,59 @@ export default function App() {
   const [authTransitioning, setAuthTransitioning] = useState<boolean>(false);
   const [dashboardEnteredFromAuth, setDashboardEnteredFromAuth] = useState<boolean>(false);
   const wasOnAuthScreenRef = useRef<boolean>(false);
+  const activeUidRef = useRef<string | null>(null);
   const dashboardRef = useRef<HTMLDivElement | null>(null);
   const [dbInitialized, setDbInitialized] = useState<boolean>(false);
   const [workspaceLoaded, setWorkspaceLoaded] = useState<boolean>(false);
   const [notificationsLoaded, setNotificationsLoaded] = useState<boolean>(false);
   const [dbError, setDbError] = useState<string | null>(null);
 
+  // When Firebase is configured, never hydrate sensitive student/call PII from localStorage
   const [students, setStudents] = useState<StudentProfile[]>(() =>
-    loadStored(STORAGE_KEYS.students, INITIAL_STUDENTS)
+    isFirebaseConfigured ? [] : loadStored(DEMO_STORAGE_KEYS.students, INITIAL_STUDENTS)
   );
   const [calls, setCalls] = useState<CallRecord[]>(() =>
-    loadStored(STORAGE_KEYS.calls, INITIAL_CALLS)
+    isFirebaseConfigured ? [] : loadStored(DEMO_STORAGE_KEYS.calls, INITIAL_CALLS)
   );
   const [knowledgeBase, setKnowledgeBase] = useState<KnowledgeBaseItem[]>(() =>
-    loadStored(STORAGE_KEYS.kb, INITIAL_KNOWLEDGE_BASE)
+    isFirebaseConfigured ? [] : loadStored(DEMO_STORAGE_KEYS.kb, INITIAL_KNOWLEDGE_BASE)
   );
   const [storedNotifications, setStoredNotifications] = useState<AppNotification[]>(() =>
-    loadStored(STORAGE_KEYS.notifications, [])
+    isFirebaseConfigured ? [] : loadStored(DEMO_STORAGE_KEYS.notifications, [])
   );
   const [notificationSettings, setNotificationSettings] = useState<NotificationSettings>(() =>
-    loadStored(STORAGE_KEYS.notificationSettings, DEFAULT_NOTIFICATION_SETTINGS)
+    isFirebaseConfigured
+      ? DEFAULT_NOTIFICATION_SETTINGS
+      : loadStored(DEMO_STORAGE_KEYS.notificationSettings, DEFAULT_NOTIFICATION_SETTINGS)
   );
   const [notificationTick, setNotificationTick] = useState<number>(() => Date.now());
 
-  const [selectedStudentId, setSelectedStudentId] = useState<string>(
-    () => INITIAL_STUDENTS[0].id
+  const [selectedStudentId, setSelectedStudentId] = useState<string>(() =>
+    isFirebaseConfigured ? '' : INITIAL_STUDENTS[0].id
   );
   const [activeCounselorName, setActiveCounselorName] = useState<string>(COUNSELORS[0].name);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const clearWorkspaceState = useCallback(() => {
+    setStudents([]);
+    setCalls([]);
+    setKnowledgeBase([]);
+    setStoredNotifications([]);
+    setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
+    setSelectedStudentId('');
+    setDbInitialized(false);
+    setWorkspaceLoaded(false);
+    setNotificationsLoaded(false);
+    setDbError(null);
+    setActiveTab('copilot');
+    clearSensitiveBrowserStorage();
+  }, []);
+
+  useEffect(() => {
+    if (isFirebaseConfigured) {
+      clearSensitiveBrowserStorage();
+    }
+  }, []);
 
   useEffect(() => {
     if (!isFirebaseConfigured || !auth) {
@@ -195,19 +245,25 @@ export default function App() {
       return;
     }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
+      const prevUid = activeUidRef.current;
+      const nextUid = firebaseUser?.uid ?? null;
+      activeUidRef.current = nextUid;
+
       setAuthUser(firebaseUser);
       setAuthLoading(false);
+
       if (!firebaseUser) {
-        setDbInitialized(false);
-        setWorkspaceLoaded(false);
-        setNotificationsLoaded(false);
-        setDbError(null);
-      } else if (firebaseUser.displayName) {
-        setActiveCounselorName(firebaseUser.displayName);
+        clearWorkspaceState();
+        return;
       }
+
+      if (prevUid && prevUid !== nextUid) {
+        clearWorkspaceState();
+      }
+      setActiveCounselorName(firebaseUser.displayName || firebaseUser.email || COUNSELORS[0].name);
     });
     return () => unsub();
-  }, []);
+  }, [clearWorkspaceState]);
 
   useEffect(() => {
     if (!authLoading && !authUser && (!useLocalDemo || isFirebaseConfigured)) {
@@ -275,6 +331,8 @@ export default function App() {
     let unsubNotifications: (() => void) | null = null;
     let unsubNotifSettings: (() => void) | null = null;
     let cancelled = false;
+    const expectedUid = authUser.uid;
+    const isCurrentSession = () => !cancelled && activeUidRef.current === expectedUid;
 
     const initAndSubscribe = async () => {
       try {
@@ -282,58 +340,68 @@ export default function App() {
         setWorkspaceLoaded(false);
         setNotificationsLoaded(false);
         await initializeUserDatabase(authUser);
-        if (cancelled) return;
+        if (!isCurrentSession()) return;
         setDbInitialized(true);
 
         let studentsReady = false;
         let callsReady = false;
         let kbReady = false;
         const markWorkspaceReady = () => {
-          if (studentsReady && callsReady && kbReady) {
+          if (studentsReady && callsReady && kbReady && isCurrentSession()) {
             setWorkspaceLoaded(true);
           }
         };
 
-        unsubWorkspace = subscribeToUserWorkspace(authUser.uid, {
+        unsubWorkspace = subscribeToUserWorkspace(expectedUid, {
           onStudents: (rows) => {
+            if (!isCurrentSession()) return;
             studentsReady = true;
-            if (rows.length > 0) {
-              setStudents(rows);
-              setSelectedStudentId((prev) =>
-                rows.some((s) => s.id === prev) ? prev : rows[0].id
-              );
-            }
+            setStudents(rows);
+            setSelectedStudentId((prev) =>
+              rows.some((s) => s.id === prev) ? prev : rows[0]?.id ?? ''
+            );
             markWorkspaceReady();
           },
           onCalls: (rows) => {
+            if (!isCurrentSession()) return;
             callsReady = true;
             setCalls(rows);
             markWorkspaceReady();
           },
           onKnowledgeBase: (rows) => {
+            if (!isCurrentSession()) return;
             kbReady = true;
-            if (rows.length > 0) setKnowledgeBase(rows);
+            setKnowledgeBase(rows);
             markWorkspaceReady();
           },
-          onError: (err) => setDbError(`Workspace read: ${err.message}`),
+          onError: (err) => {
+            if (isCurrentSession()) setDbError(`Workspace read: ${err.message}`);
+          },
         });
 
         unsubNotifications = subscribeToNotificationsInDb(
-          authUser.uid,
+          expectedUid,
           (rows) => {
+            if (!isCurrentSession()) return;
             setStoredNotifications(rows);
             setNotificationsLoaded(true);
           },
-          (err) => setDbError(`Notifications read: ${err.message}`)
+          (err) => {
+            if (isCurrentSession()) setDbError(`Notifications read: ${err.message}`);
+          }
         );
 
         unsubNotifSettings = subscribeToNotificationSettingsInDb(
-          authUser.uid,
-          (remoteSettings) => setNotificationSettings(remoteSettings),
-          (err) => setDbError(`Notification settings read: ${err.message}`)
+          expectedUid,
+          (remoteSettings) => {
+            if (isCurrentSession()) setNotificationSettings(remoteSettings);
+          },
+          (err) => {
+            if (isCurrentSession()) setDbError(`Notification settings read: ${err.message}`);
+          }
         );
       } catch (err) {
-        if (!cancelled) {
+        if (isCurrentSession()) {
           setDbError(
             `Workspace init: ${err instanceof Error ? err.message : 'Failed to initialize Cloud Firestore.'}`
           );
@@ -351,41 +419,47 @@ export default function App() {
     };
   }, [authUser]);
 
+  // Persist to localStorage ONLY in offline demo mode (when Firebase Auth is not configured)
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.students, JSON.stringify(students));
+      localStorage.setItem(DEMO_STORAGE_KEYS.students, JSON.stringify(students));
     } catch {
       // Ignore storage quota errors
     }
   }, [students]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.calls, JSON.stringify(calls));
+      localStorage.setItem(DEMO_STORAGE_KEYS.calls, JSON.stringify(calls));
     } catch {
       // Ignore storage quota errors
     }
   }, [calls]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.kb, JSON.stringify(knowledgeBase));
+      localStorage.setItem(DEMO_STORAGE_KEYS.kb, JSON.stringify(knowledgeBase));
     } catch {
       // Ignore storage quota errors
     }
   }, [knowledgeBase]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.notifications, JSON.stringify(storedNotifications));
+      localStorage.setItem(DEMO_STORAGE_KEYS.notifications, JSON.stringify(storedNotifications));
     } catch {
       // Ignore storage quota errors
     }
   }, [storedNotifications]);
 
   useEffect(() => {
+    if (isFirebaseConfigured) return;
     try {
-      localStorage.setItem(STORAGE_KEYS.notificationSettings, JSON.stringify(notificationSettings));
+      localStorage.setItem(DEMO_STORAGE_KEYS.notificationSettings, JSON.stringify(notificationSettings));
     } catch {
       // Ignore storage quota errors
     }
@@ -458,6 +532,8 @@ export default function App() {
   const handleSignOut = async () => {
     if (!auth) return;
     try {
+      activeUidRef.current = null;
+      clearWorkspaceState();
       await signOut(auth);
       showToast('Signed out of CounselIQ.');
     } catch {
@@ -655,20 +731,24 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
+    if (authUser) {
+      setStoredNotifications([]);
+      void resetWorkspaceInDb(authUser.uid).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to reset Firestore workspace.');
+      });
+      showToast('Reset workspace to initial multi-campus seed records.');
+      return;
+    }
+
     setStudents(INITIAL_STUDENTS);
     setCalls(INITIAL_CALLS);
     setKnowledgeBase(INITIAL_KNOWLEDGE_BASE);
     setStoredNotifications([]);
     setSelectedStudentId(INITIAL_STUDENTS[0].id);
-    localStorage.removeItem(STORAGE_KEYS.students);
-    localStorage.removeItem(STORAGE_KEYS.calls);
-    localStorage.removeItem(STORAGE_KEYS.kb);
-    localStorage.removeItem(STORAGE_KEYS.notifications);
-    if (authUser) {
-      void resetWorkspaceInDb(authUser.uid).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to reset Firestore workspace.');
-      });
-    }
+    localStorage.removeItem(DEMO_STORAGE_KEYS.students);
+    localStorage.removeItem(DEMO_STORAGE_KEYS.calls);
+    localStorage.removeItem(DEMO_STORAGE_KEYS.kb);
+    localStorage.removeItem(DEMO_STORAGE_KEYS.notifications);
     showToast('Reset workspace to initial multi-campus seed records.');
   };
 
@@ -1161,7 +1241,14 @@ export default function App() {
 
         {/* Main Viewport Container */}
         <main className="flex-1 px-3.5 sm:px-5 lg:px-6 xl:px-8 py-4 sm:py-6 pb-20 sm:pb-8 max-w-[1440px] w-full min-w-0 mx-auto">
-          {activeTab === 'copilot' && (
+          {isFirebaseConfigured && authUser && !workspaceLoaded && !dbError ? (
+            <div className="ciq-card p-8 flex items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
+              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+              <span>Loading encrypted Cloud Firestore workspace...</span>
+            </div>
+          ) : (
+            <>
+              {activeTab === 'copilot' && (
             <LiveCopilotView
               students={students}
               selectedStudentId={selectedStudentId}
@@ -1233,16 +1320,18 @@ export default function App() {
 
           {activeTab === 'blueprint' && <FastApiBlueprintView />}
 
-          {activeTab === 'notifications' && (
-            <NotificationsView
-              notifications={activeNotifications}
-              students={students}
-              settings={notificationSettings}
-              onUpdateSettings={handleUpdateNotificationSettings}
-              onMarkAsRead={handleMarkNotificationRead}
-              onMarkAllAsRead={handleMarkAllNotificationsRead}
-              onOpenNotificationTarget={handleOpenNotificationTarget}
-            />
+              {activeTab === 'notifications' && (
+                <NotificationsView
+                  notifications={activeNotifications}
+                  students={students}
+                  settings={notificationSettings}
+                  onUpdateSettings={handleUpdateNotificationSettings}
+                  onMarkAsRead={handleMarkNotificationRead}
+                  onMarkAllAsRead={handleMarkAllNotificationsRead}
+                  onOpenNotificationTarget={handleOpenNotificationTarget}
+                />
+              )}
+            </>
           )}
         </main>
       </div>
