@@ -51,6 +51,9 @@ export interface AuthSessionInfo {
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
   adminCredentialsConfigured: boolean;
+  authState?: 'authorized' | 'pending_approval' | 'onboarding_required' | 'access_denied';
+  profileExisted?: boolean;
+  statusMessage?: string;
 }
 
 export interface ManagedUser {

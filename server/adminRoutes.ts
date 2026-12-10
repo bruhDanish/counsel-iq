@@ -3,6 +3,7 @@ import {
   getPlatformSecuritySettings,
   acceptInvitationToken,
   AdminOperationError,
+  bootstrapUserSessionOnLogin,
   createInstitution,
   createInvitationOrUser,
   deleteUserPreservingRecords,
@@ -87,20 +88,13 @@ function handleAdminError(
 export function createSessionAndInviteRouter() {
   const router = express.Router();
 
-  router.get('/auth/session', requireAuth, (req: Request, res: Response) => {
-    const user = req.authUser!;
-    res.json({
-      uid: user.uid,
-      email: user.email,
-      displayName: user.displayName,
-      emailVerified: user.emailVerified,
-      role: user.role,
-      permissions: user.permissions,
-      institutionId: user.institutionId,
-      authTime: user.authTime,
-      isProtectedInitialSuperAdmin: user.isProtectedInitialSuperAdmin,
-      adminCredentialsConfigured: hasAdminServiceAccountCredentials(),
-    });
+  router.get('/auth/session', requireAuth, async (req: Request, res: Response) => {
+    try {
+      const session = await bootstrapUserSessionOnLogin(req.authUser!, req);
+      res.json(session);
+    } catch (err) {
+      handleAdminError(req, res, err, { action: 'AUTH_SESSION_INIT', targetType: 'user', targetId: req.authUser?.uid });
+    }
   });
 
   router.post(

@@ -21,6 +21,7 @@ import {
   User,
 } from 'lucide-react';
 import { auth, googleProvider, isFirebaseConfigured } from '../lib/firebase';
+import { diagAuth } from '../utils/authDiagnostics';
 import NeuralNetworkBackground from './NeuralNetworkBackground';
 import ThemeToggle from './ThemeToggle';
 
@@ -62,9 +63,9 @@ function formatFirebaseAuthError(err: unknown): string {
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
 
 const PUBLIC_SIGNUP_ENABLED =
-  import.meta.env.VITE_PUBLIC_SIGNUP_ENABLED?.trim().toLowerCase() !== 'false';
+  import.meta.env?.VITE_PUBLIC_SIGNUP_ENABLED?.trim().toLowerCase() !== 'false';
 
-const ALLOWED_SIGNUP_DOMAINS = (import.meta.env.VITE_ALLOWED_EMAIL_DOMAINS ?? '')
+const ALLOWED_SIGNUP_DOMAINS = (import.meta.env?.VITE_ALLOWED_EMAIL_DOMAINS ?? '')
   .split(',')
   .map((d: string) => d.trim().toLowerCase())
   .filter(Boolean);
@@ -123,32 +124,21 @@ export default function AuthScreen({
           opacity: 0,
           y: -8,
           scale: 0.96,
-          duration: 0.32,
+          duration: 0.3,
           ease: 'power3.out',
         },
         0
-      )
-        .fromTo(
-          statusEl,
-          { opacity: 0, y: 10 },
-          {
-            opacity: 1,
-            y: 0,
-            duration: 0.36,
-            ease: 'power2.out',
-          },
-          0.24
-        )
-        .to(
-          statusEl,
-          {
-            opacity: 0,
-            y: -4,
-            duration: 0.3,
-            ease: 'power2.in',
-          },
-          1.3
-        );
+      ).fromTo(
+        statusEl,
+        { opacity: 0, y: 10 },
+        {
+          opacity: 1,
+          y: 0,
+          duration: 0.34,
+          ease: 'power2.out',
+        },
+        0.18
+      );
     });
 
     return () => ctx.revert();
@@ -189,14 +179,17 @@ export default function AuthScreen({
 
     try {
       if (mode === 'signin') {
-        await signInWithEmailAndPassword(auth, email.trim(), password);
+        const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+        diagAuth('login_success', { method: 'password', uid: cred.user.uid });
         setAuthSuccess(true);
       } else if (mode === 'signup') {
         const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
         if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim() });
+          await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
+          await cred.user.getIdToken(true).catch(() => {});
         }
         await sendEmailVerification(cred.user).catch(() => {});
+        diagAuth('login_success', { method: 'signup', uid: cred.user.uid });
         setAuthSuccess(true);
       } else {
         await sendPasswordResetEmail(auth, email.trim());
@@ -204,6 +197,8 @@ export default function AuthScreen({
         setMode('signin');
       }
     } catch (err) {
+      const code = (err as { code?: string })?.code ?? 'unknown';
+      diagAuth('login_failure', { method: mode, code });
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
       setIsSubmitting(false);
@@ -217,9 +212,12 @@ export default function AuthScreen({
     setIsSubmitting(true);
 
     try {
-      await signInWithPopup(auth, googleProvider);
+      const cred = await signInWithPopup(auth, googleProvider);
+      diagAuth('login_success', { method: 'google', uid: cred.user.uid });
       setAuthSuccess(true);
     } catch (err) {
+      const code = (err as { code?: string })?.code ?? 'unknown';
+      diagAuth('login_failure', { method: 'google', code });
       setErrorMsg(formatFirebaseAuthError(err));
     } finally {
       setIsSubmitting(false);

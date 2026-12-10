@@ -425,6 +425,7 @@ export default function LiveCopilotView({
   };
 
   const handleLinkedStudentChange = (nextStudentId: string) => {
+    if (!selectedStudent) return;
     const prevStudent = selectedStudent;
     const nextStudent = students.find((s) => s.id === nextStudentId);
     onSelectStudent(nextStudentId);
@@ -463,6 +464,7 @@ export default function LiveCopilotView({
   };
 
   const handleSaveAnalysis = (edited: CallAnalysisResult) => {
+    if (!selectedStudent) return;
     const fullTranscript = turns.map((t) => `${t.speaker}: ${t.text}`).join('\n');
     onSaveCallAnalysis({
       studentId: selectedStudent.id,
@@ -474,6 +476,19 @@ export default function LiveCopilotView({
     });
     setAnalysisSaved(true);
   };
+
+  if (!selectedStudent) {
+    return (
+      <div className="ciq-card p-6 sm:p-8 text-center space-y-3">
+        <h2 className="font-mono text-base font-bold text-[var(--text-primary)]">
+          No Student Profiles Available Yet
+        </h2>
+        <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+          Add a student profile in Student Profiles &amp; Queue or wait for your workspace records to finish synchronizing before starting a Live Co-Pilot session.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

@@ -272,6 +272,7 @@ export default function RecordingAnalyzerView({
   };
 
   const handleLinkedStudentChange = (nextStudentId: string) => {
+    if (!selectedStudent) return;
     const prevStudent = selectedStudent;
     const nextStudent = students.find((s) => s.id === nextStudentId);
     setLocalStudentId(nextStudentId);
@@ -301,6 +302,7 @@ export default function RecordingAnalyzerView({
   };
 
   const handleSave = (edited: CallAnalysisResult) => {
+    if (!selectedStudent) return;
     onSaveCallAnalysis({
       studentId: selectedStudent.id,
       transcript,
@@ -311,6 +313,19 @@ export default function RecordingAnalyzerView({
     });
     setSaved(true);
   };
+
+  if (!selectedStudent) {
+    return (
+      <div className="ciq-card p-6 sm:p-8 text-center space-y-3">
+        <h2 className="font-mono text-base font-bold text-[var(--text-primary)]">
+          No Student Profiles Available Yet
+        </h2>
+        <p className="text-xs text-[var(--text-secondary)] max-w-md mx-auto">
+          Create or synchronize a student profile before linking a recording for AI analysis.
+        </p>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-6">

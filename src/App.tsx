@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import gsap from 'gsap';
 import {
   BarChart3,
   Bell,
@@ -64,6 +63,16 @@ import FastApiBlueprintView from './components/FastApiBlueprintView';
 import NotificationsView from './components/NotificationsView';
 import AdminDashboardView from './components/admin/AdminDashboardView';
 import InviteAcceptModal from './components/InviteAcceptModal';
+import ErrorBoundary from './components/ErrorBoundary';
+import {
+  AccessDeniedScreen,
+  AuthErrorScreen,
+  AuthLoadingScreen,
+  OnboardingRequiredScreen,
+  PendingApprovalScreen,
+  type AuthFlowState,
+} from './components/AuthStatusScreens';
+import { diagAuth } from './utils/authDiagnostics';
 import FloatingNotepad from './components/FloatingNotepad';
 import ThemeToggle from './components/ThemeToggle';
 import {
@@ -228,9 +237,13 @@ export default function App() {
 
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authLoading, setAuthLoading] = useState<boolean>(isFirebaseConfigured);
+  const [authFlowState, setAuthFlowState] = useState<AuthFlowState>(() =>
+    isFirebaseConfigured ? 'initializing' : 'unauthenticated'
+  );
+  const [authStatusMessage, setAuthStatusMessage] = useState<string | null>(null);
   const [useLocalDemo, setUseLocalDemo] = useState<boolean>(false);
   const [authTransitioning, setAuthTransitioning] = useState<boolean>(false);
-  const [dashboardEnteredFromAuth, setDashboardEnteredFromAuth] = useState<boolean>(false);
+  const [workspaceInitRetryTick, setWorkspaceInitRetryTick] = useState<number>(0);
   const wasOnAuthScreenRef = useRef<boolean>(false);
   const activeUidRef = useRef<string | null>(null);
   const dashboardRef = useRef<HTMLDivElement | null>(null);
@@ -276,6 +289,7 @@ export default function App() {
     setWorkspaceLoaded(false);
     setNotificationsLoaded(false);
     setAdminSession(null);
+    setAuthStatusMessage(null);
     setSessionResolved(!isFirebaseConfigured);
     setDbError(null);
     setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
@@ -292,19 +306,27 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    diagAuth('auth_init', { firebaseConfigured: isFirebaseConfigured });
     if (!isFirebaseConfigured || !auth) {
       setAuthLoading(false);
+      setAuthFlowState('unauthenticated');
       return;
     }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       const prevUid = activeUidRef.current;
       const nextUid = firebaseUser?.uid ?? null;
       activeUidRef.current = nextUid;
+      diagAuth('auth_state_changed', {
+        authenticated: Boolean(firebaseUser),
+        uid: nextUid,
+        accountSwitched: Boolean(prevUid && nextUid && prevUid !== nextUid),
+      });
 
       setAuthUser(firebaseUser);
       setAuthLoading(false);
 
       if (!firebaseUser) {
+        setAuthFlowState('unauthenticated');
         clearWorkspaceState();
         return;
       }
@@ -312,6 +334,8 @@ export default function App() {
       if (prevUid && prevUid !== nextUid) {
         clearWorkspaceState();
       }
+      setAuthFlowState('loading_profile');
+      setAuthStatusMessage(null);
       setActiveCounselorName(firebaseUser.displayName || firebaseUser.email || COUNSELORS[0].name);
     });
     return () => unsub();
@@ -326,7 +350,6 @@ export default function App() {
   useEffect(() => {
     if (!authUser) {
       setAuthTransitioning(false);
-      setDashboardEnteredFromAuth(false);
       return;
     }
     if (!wasOnAuthScreenRef.current) return;
@@ -339,45 +362,14 @@ export default function App() {
     if (prefersReducedMotion) return;
 
     setAuthTransitioning(true);
-    setDashboardEnteredFromAuth(true);
     const timer = window.setTimeout(() => {
       setAuthTransitioning(false);
-    }, 1650);
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [authUser]);
 
   useEffect(() => {
-    if (authLoading || authTransitioning || !dashboardEnteredFromAuth) return;
-    const el = dashboardRef.current;
-    if (!el) return;
-
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    if (prefersReducedMotion) {
-      setDashboardEnteredFromAuth(false);
-      return;
-    }
-
-    const ctx = gsap.context(() => {
-      gsap.fromTo(
-        el,
-        { opacity: 0 },
-        {
-          opacity: 1,
-          duration: 0.42,
-          ease: 'power2.out',
-          clearProps: 'opacity',
-          onComplete: () => setDashboardEnteredFromAuth(false),
-        }
-      );
-    });
-
-    return () => ctx.revert();
-  }, [authLoading, authTransitioning, dashboardEnteredFromAuth]);
-
-  useEffect(() => {
-    if (!isFirebaseConfigured || !authUser) return;
+    if (!isFirebaseConfigured || !authUser || authFlowState !== 'authorized') return;
 
     let unsubWorkspace: (() => void) | null = null;
     let unsubNotifications: (() => void) | null = null;
@@ -391,6 +383,7 @@ export default function App() {
         setDbError(null);
         setWorkspaceLoaded(false);
         setNotificationsLoaded(false);
+        diagAuth('profile_lookup', { uid: expectedUid, step: 'firestore_workspace_init' });
         await initializeUserDatabase(authUser);
         if (!isCurrentSession()) return;
         setDbInitialized(true);
@@ -469,49 +462,101 @@ export default function App() {
       unsubNotifications?.();
       unsubNotifSettings?.();
     };
-  }, [authUser]);
+  }, [authUser, authFlowState, workspaceInitRetryTick]);
 
   const refreshAdminSession = useCallback(async () => {
     if (!authUser || !isFirebaseConfigured) {
       setAdminSession(null);
       setSessionResolved(true);
+      setAuthFlowState(useLocalDemo ? 'authorized' : 'unauthenticated');
       return;
     }
+    const expectedUid = authUser.uid;
+    setAuthFlowState((prev) => (prev === 'authorized' ? 'authorized' : 'loading_profile'));
+    setAuthStatusMessage(null);
+
     try {
+      diagAuth('profile_lookup', { uid: expectedUid, step: 'backend_session_bootstrap' });
       const info = await fetchAuthSession();
-      if (activeUidRef.current === authUser.uid) {
-        setAdminSession(info);
+      if (activeUidRef.current !== expectedUid) return;
+
+      setAdminSession(info);
+      diagAuth('role_resolved', {
+        uid: info.uid,
+        role: info.role,
+        authState: info.authState ?? 'authorized',
+        profileExisted: Boolean(info.profileExisted),
+      });
+      diagAuth('institution_verified', { institutionId: info.institutionId });
+
+      if (info.profileExisted === false) {
+        diagAuth('first_login_init', { uid: info.uid, role: info.role });
+      }
+
+      if (info.authState === 'pending_approval') {
+        setAuthStatusMessage(info.statusMessage ?? null);
+        setAuthFlowState('pending_approval');
+      } else if (info.authState === 'onboarding_required') {
+        setAuthStatusMessage(info.statusMessage ?? null);
+        setAuthFlowState('onboarding_required');
+      } else if (info.authState === 'access_denied') {
+        setAuthStatusMessage(info.statusMessage ?? null);
+        setAuthFlowState('access_denied');
+      } else {
+        setAuthFlowState('authorized');
       }
     } catch (err) {
-      if (
-        err instanceof AdminApiError &&
-        err.status === 403 &&
-        err.code === 'ACCOUNT_DISABLED' &&
-        auth
-      ) {
-        setToastMessage('Your account has been disabled by an administrator.');
-        void signOut(auth);
-        return;
+      if (activeUidRef.current !== expectedUid) return;
+      if (err instanceof AdminApiError) {
+        diagAuth('api_auth_failure', {
+          status: err.status,
+          code: err.code ?? 'UNKNOWN',
+        });
+        if (err.status === 403 && err.code === 'ACCOUNT_DISABLED') {
+          setAuthStatusMessage(err.message);
+          setAuthFlowState('access_denied');
+          setToastMessage('Your account has been disabled by an administrator.');
+          if (auth) void signOut(auth);
+          return;
+        }
+        if (err.status === 403) {
+          setAuthStatusMessage(err.message);
+          setAuthFlowState('access_denied');
+          return;
+        }
+        if (err.status === 401) {
+          setAuthStatusMessage(err.message);
+          setAuthFlowState('unauthenticated');
+          if (auth) void signOut(auth);
+          return;
+        }
       }
-      if (activeUidRef.current === authUser.uid) {
-        setAdminSession(null);
-      }
+      setAdminSession(null);
+      setAuthStatusMessage(
+        err instanceof Error
+          ? err.message
+          : 'Unable to verify your workspace session right now. Please retry.'
+      );
+      setAuthFlowState('error');
     } finally {
-      if (activeUidRef.current === authUser.uid) {
+      if (activeUidRef.current === expectedUid) {
         setSessionResolved(true);
       }
     }
-  }, [authUser]);
+  }, [authUser, useLocalDemo]);
 
   useEffect(() => {
     if (!authUser || !isFirebaseConfigured) {
       setAdminSession(null);
       setSessionResolved(true);
+      if (!authLoading) {
+        setAuthFlowState(useLocalDemo && !isFirebaseConfigured ? 'authorized' : 'unauthenticated');
+      }
       return;
     }
     setSessionResolved(false);
     void refreshAdminSession();
-  }, [authUser, refreshAdminSession]);
+  }, [authUser, authLoading, useLocalDemo, refreshAdminSession]);
 
   // Persist to localStorage ONLY in offline demo mode (when Firebase Auth is not configured)
   useEffect(() => {
@@ -626,7 +671,9 @@ export default function App() {
   const handleSignOut = async () => {
     if (!auth) return;
     try {
+      diagAuth('sign_out', { uid: authUser?.uid ?? null });
       activeUidRef.current = null;
+      setAuthFlowState('unauthenticated');
       clearWorkspaceState();
       await signOut(auth);
       showToast('Signed out of CounselIQ.');
@@ -916,22 +963,79 @@ export default function App() {
     [handleMarkNotificationRead, students]
   );
 
-  if (authLoading) {
-    return (
-      <div className="min-h-[100dvh] bg-[var(--bg-main)] flex items-center justify-center p-4 sm:p-6">
-        <div className="ciq-card px-5 py-4 flex items-center gap-3 text-sm text-[var(--text-primary)] max-w-full">
-          <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)] shrink-0" />
-          <span>Connecting to Firebase Authentication &amp; Cloud Firestore...</span>
-        </div>
-      </div>
-    );
+  if (authLoading || authFlowState === 'initializing') {
+    return <AuthLoadingScreen message="Verifying your account..." />;
   }
 
   if ((!authUser && (!useLocalDemo || isFirebaseConfigured)) || authTransitioning) {
     return (
       <AuthScreen
-        onContinueLocalDemo={!isFirebaseConfigured ? () => setUseLocalDemo(true) : undefined}
+        onContinueLocalDemo={!isFirebaseConfigured ? () => {
+          setUseLocalDemo(true);
+          setAuthFlowState('authorized');
+        } : undefined}
         isTransitioning={authTransitioning}
+      />
+    );
+  }
+
+  if (isFirebaseConfigured && authUser && (authFlowState === 'loading_profile' || authFlowState === 'authenticated' || !sessionResolved)) {
+    return <AuthLoadingScreen message="Setting up your workspace..." />;
+  }
+
+  if (isFirebaseConfigured && authUser && authFlowState === 'onboarding_required') {
+    return (
+      <>
+        <OnboardingRequiredScreen
+          email={authUser.email ?? ''}
+          emailVerified={authUser.emailVerified}
+          hasInviteToken={Boolean(pendingInviteToken)}
+          onRetry={() => void refreshAdminSession()}
+          onSignOut={() => void handleSignOut()}
+        />
+        {pendingInviteToken && (
+          <InviteAcceptModal
+            token={pendingInviteToken}
+            userEmail={authUser.email ?? ''}
+            onDismiss={() => setPendingInviteToken(null)}
+            onAccepted={(msg) => {
+              setPendingInviteToken(null);
+              showToast(msg);
+              void refreshAdminSession();
+            }}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (isFirebaseConfigured && authUser && authFlowState === 'pending_approval') {
+    return (
+      <PendingApprovalScreen
+        email={authUser.email ?? ''}
+        message={authStatusMessage ?? undefined}
+        onRetry={() => void refreshAdminSession()}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
+  if (isFirebaseConfigured && authUser && authFlowState === 'access_denied') {
+    return (
+      <AccessDeniedScreen
+        email={authUser.email ?? ''}
+        reason={authStatusMessage ?? undefined}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
+  if (isFirebaseConfigured && authUser && authFlowState === 'error') {
+    return (
+      <AuthErrorScreen
+        message={authStatusMessage || 'Failed to verify session with CounselIQ backend.'}
+        onRetry={() => void refreshAdminSession()}
+        onSignOut={() => void handleSignOut()}
       />
     );
   }
@@ -1382,11 +1486,44 @@ export default function App() {
 
         {/* Main Viewport Container */}
         <main className="flex-1 px-3.5 sm:px-5 lg:px-6 xl:px-8 py-4 sm:py-6 pb-20 sm:pb-8 max-w-[1440px] w-full min-w-0 mx-auto">
-          {isFirebaseConfigured && authUser && !workspaceLoaded && !dbError ? (
-            <div className="ciq-card p-8 flex items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
-              <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
-              <span>Loading encrypted Cloud Firestore workspace...</span>
-            </div>
+          <ErrorBoundary
+            scope={`tab:${activeTab}`}
+            onResetWorkspace={() => setActiveTab('copilot')}
+            onSignOut={authUser ? () => void handleSignOut() : undefined}
+          >
+          {isFirebaseConfigured && authUser && !workspaceLoaded && activeTab !== 'admin' ? (
+            dbError && students.length === 0 ? (
+              <div className="ciq-card p-6 sm:p-8 max-w-lg mx-auto space-y-4 text-center">
+                <ShieldAlert className="w-8 h-8 mx-auto" style={{ color: 'var(--status-danger-text)' }} />
+                <div className="space-y-1">
+                  <h2 className="font-mono text-base font-bold text-[var(--text-primary)]">
+                    Unable to Load Workspace Records
+                  </h2>
+                  <p className="text-xs text-[var(--text-secondary)] [overflow-wrap:anywhere]">{dbError}</p>
+                </div>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setWorkspaceInitRetryTick((t) => t + 1)}
+                    className="ciq-btn-primary"
+                  >
+                    Retry Workspace Sync
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSignOut()}
+                    className="ciq-btn-secondary"
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="ciq-card p-8 flex items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
+                <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+                <span>Setting up your workspace...</span>
+              </div>
+            )
           ) : (
             <>
               {activeTab === 'copilot' && (
@@ -1507,6 +1644,7 @@ export default function App() {
               )}
             </>
           )}
+          </ErrorBoundary>
         </main>
       </div>
 

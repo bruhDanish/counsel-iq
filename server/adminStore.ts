@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { getAuth, type UserRecord } from 'firebase-admin/auth';
-import { getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
 import type { Request } from 'express';
 import {
   getFirebaseAdminApp,
@@ -1610,4 +1610,222 @@ export async function updatePlatformSecuritySettings(params: {
   });
 
   return next;
+}
+
+export interface SessionBootstrapResult {
+  uid: string;
+  email: string;
+  displayName: string;
+  emailVerified: boolean;
+  role: PlatformRole;
+  permissions: AdminPermission[];
+  institutionId: string | null;
+  authTime: number;
+  isProtectedInitialSuperAdmin: boolean;
+  adminCredentialsConfigured: boolean;
+  authState: 'authorized' | 'pending_approval' | 'onboarding_required' | 'access_denied';
+  profileExisted: boolean;
+  statusMessage?: string;
+}
+
+/**
+ * Idempotently verifies and initializes an authenticated user's server-side profile
+ * on first login while enforcing platform onboarding, approval, and domain policies.
+ */
+export async function bootstrapUserSessionOnLogin(
+  actor: AuthenticatedUser,
+  req?: Request
+): Promise<SessionBootstrapResult> {
+  if (!hasAdminServiceAccountCredentials()) {
+    return {
+      ...actor,
+      adminCredentialsConfigured: false,
+      authState: 'authorized',
+      profileExisted: false,
+    };
+  }
+
+  const { db } = requireAdminServices();
+  const settings = await getPlatformSecuritySettings();
+  const emailLower = actor.email.trim().toLowerCase();
+  const emailDomain = emailLower.includes('@') ? emailLower.split('@')[1] : '';
+
+  const pendingInvSnap = emailLower
+    ? await db
+        .collection('invitations')
+        .where('email', '==', emailLower)
+        .where('status', '==', 'pending')
+        .limit(1)
+        .get()
+    : null;
+  const hasPendingInvite = Boolean(pendingInvSnap && !pendingInvSnap.empty);
+
+  const userRef = db.doc(`users/${actor.uid}`);
+  const outcome = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(userRef);
+    const nowIso = new Date().toISOString();
+
+    if (snap.exists) {
+      const data = snap.data() as Record<string, unknown>;
+      const status = String(data.status ?? 'active');
+      if (status === 'disabled' || status === 'deleted') {
+        return {
+          authState: 'access_denied' as const,
+          profileExisted: true,
+          role: 'viewer' as PlatformRole,
+          permissions: [] as AdminPermission[],
+          institutionId: null as string | null,
+          isProtected: false,
+          statusMessage: 'Your account is currently disabled or archived.',
+        };
+      }
+      if (status === 'pending_approval') {
+        return {
+          authState: 'pending_approval' as const,
+          profileExisted: true,
+          role: 'viewer' as PlatformRole,
+          permissions: [] as AdminPermission[],
+          institutionId: null as string | null,
+          isProtected: false,
+          statusMessage:
+            'Your account has been created and is awaiting administrator approval before accessing CounselIQ.',
+        };
+      }
+
+      const resolvedRole = data.role ? normalizeRole(data.role) : actor.role;
+      const resolvedPerms =
+        resolvedRole === 'super_admin'
+          ? [...ALL_PERMISSIONS]
+          : sanitizePermissions(data.permissions, resolvedRole);
+      const resolvedInst =
+        typeof data.institutionId === 'string' && data.institutionId.trim()
+          ? data.institutionId.trim()
+          : actor.institutionId;
+
+      tx.set(
+        userRef,
+        {
+          emailVerified: actor.emailVerified,
+          updatedAt: nowIso,
+        },
+        { merge: true }
+      );
+
+      return {
+        authState: 'authorized' as const,
+        profileExisted: true,
+        role: resolvedRole,
+        permissions: resolvedPerms,
+        institutionId: resolvedInst,
+        isProtected: data.isProtectedInitialSuperAdmin === true,
+      };
+    }
+
+    // First-time user profile initialization (never auto-promotes privileges)
+    const allowedDomains = settings.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+    const domainAllowed =
+      allowedDomains.length === 0 || (Boolean(emailDomain) && allowedDomains.includes(emailDomain));
+
+    const isExistingPrivileged = actor.role === 'super_admin' || actor.role === 'admin';
+    if (!domainAllowed && !hasPendingInvite && !isExistingPrivileged) {
+      return {
+        authState: 'access_denied' as const,
+        profileExisted: false,
+        role: 'viewer' as PlatformRole,
+        permissions: [] as AdminPermission[],
+        institutionId: null as string | null,
+        isProtected: false,
+        statusMessage: 'Your email domain is not authorized for this CounselIQ institution workspace.',
+      };
+    }
+
+    if (!settings.allowPublicSignup && !hasPendingInvite && !isExistingPrivileged) {
+      tx.set(userRef, {
+        uid: actor.uid,
+        email: emailLower,
+        displayName: actor.displayName || emailLower.split('@')[0] || 'Counselor',
+        photoURL: '',
+        role: 'viewer',
+        permissions: [],
+        institutionId: null,
+        status: 'pending_approval',
+        emailVerified: actor.emailVerified,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        lastLoginAt: FieldValue.serverTimestamp(),
+      });
+
+      return {
+        authState: 'pending_approval' as const,
+        profileExisted: false,
+        role: 'viewer' as PlatformRole,
+        permissions: [] as AdminPermission[],
+        institutionId: null as string | null,
+        isProtected: false,
+        statusMessage:
+          'Public self-registration is restricted. Your account is pending administrator approval.',
+      };
+    }
+
+    const initialRole: PlatformRole = isExistingPrivileged ? actor.role : 'counselor';
+    const initialPerms = sanitizePermissions(actor.permissions, initialRole);
+
+    tx.set(userRef, {
+      uid: actor.uid,
+      email: emailLower,
+      displayName: actor.displayName || emailLower.split('@')[0] || 'Counselor',
+      photoURL: '',
+      role: initialRole,
+      permissions: initialPerms,
+      institutionId: actor.institutionId ?? null,
+      status: 'active',
+      emailVerified: actor.emailVerified,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+      lastLoginAt: FieldValue.serverTimestamp(),
+    });
+
+    return {
+      authState: hasPendingInvite && initialRole === 'counselor' ? ('authorized' as const) : ('authorized' as const),
+      profileExisted: false,
+      role: initialRole,
+      permissions: initialPerms,
+      institutionId: actor.institutionId ?? null,
+      isProtected: false,
+    };
+  });
+
+  if (!outcome.profileExisted && outcome.authState === 'authorized') {
+    void writeAuditLog({
+      actorUid: actor.uid,
+      actorEmail: emailLower,
+      actorRole: outcome.role,
+      action: 'USER_FIRST_LOGIN_INITIALIZED',
+      targetType: 'user',
+      targetId: actor.uid,
+      targetLabel: emailLower,
+      status: 'success',
+      requestId: req?.requestId,
+      after: {
+        role: outcome.role,
+        institutionId: outcome.institutionId,
+      },
+    });
+  }
+
+  return {
+    uid: actor.uid,
+    email: actor.email,
+    displayName: actor.displayName,
+    emailVerified: actor.emailVerified,
+    role: outcome.role,
+    permissions: outcome.permissions,
+    institutionId: outcome.institutionId,
+    authTime: actor.authTime,
+    isProtectedInitialSuperAdmin: outcome.isProtected,
+    adminCredentialsConfigured: true,
+    authState: outcome.authState,
+    profileExisted: outcome.profileExisted,
+    statusMessage: outcome.statusMessage,
+  };
 }
