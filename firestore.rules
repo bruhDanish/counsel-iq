@@ -5,15 +5,18 @@ rules_version = '2';
 // =============================================================================
 //
 // All user workspace data is strictly isolated under /users/{userId}.
+// Server-managed governance/multi-tenant collections (/institutions,
+// /invitations, /auditLogs, /platformConfig) are written exclusively via
+// Firebase Admin SDK (clients have write: false on all of them).
 // No public or cross-user read/write access is permitted anywhere.
-// Disabled accounts (request.auth.token.disabled == true) are denied access.
+// Disabled accounts (request.auth.token.disabled == true or
+// resource.data.status == 'disabled') are denied access.
 // Client writes are restricted to explicit field allowlists and explicitly
-// reject privilege-escalation fields (role, roles, admin, isAdmin,
-// institutionId, permissions, customClaims).
+// reject privilege-escalation and server-managed fields.
 //
 // 1. Collection: users
 //    Document ID: {userId} (must match request.auth.uid)
-//    Fields:
+//    Client-editable fields:
 //      - uid: string (required, immutable, == userId)
 //      - email: string (required, 0..320 chars; empty or valid email format)
 //      - displayName: string (required, 1..120 chars)
@@ -21,6 +24,22 @@ rules_version = '2';
 //      - lastLoginAt: timestamp (required)
 //      - initializedAt: timestamp (optional on initial profile creation, set on seed/reset)
 //      - schemaVersion: int (optional on initial profile creation, 1..100)
+//    Server-managed fields (Admin SDK only; rejected on client create,
+//    protected via diff().affectedKeys() on client update):
+//      - role: string
+//      - permissions: list<string>
+//      - institutionId: string | null
+//      - status: string ('active' | 'disabled' | 'deleted')
+//      - emailVerified: bool
+//      - isProtectedInitialSuperAdmin: bool
+//      - provisionedAt: timestamp | string
+//      - invitedBy: string
+//      - createdAt: timestamp | string
+//      - updatedAt: timestamp | string
+//      - deletedAt: timestamp | string
+//      - deletedBy: string
+//      - reassignedToUid: string | null
+//    Client delete: denied (false).
 //
 // 2. Subcollection: users/{userId}/students
 //    Document ID: {studentId}
@@ -130,6 +149,24 @@ rules_version = '2';
 //      - content: string (required, 0..50000 chars)
 //      - updatedAt: timestamp (required)
 //
+// 9. Collection: institutions (Server-managed via Admin SDK)
+//    Document ID: {institutionId}
+//    Access: read allowed only for authenticated, non-disabled users with
+//            super_admin role claim or matching institutionId claim;
+//            all client writes denied.
+//
+// 10. Collection: invitations (Server-managed via Admin SDK)
+//     Document ID: {invitationId}
+//     Access: all client reads and writes denied.
+//
+// 11. Collection: auditLogs (Server-managed via Admin SDK)
+//     Document ID: {logId}
+//     Access: all client reads and writes denied.
+//
+// 12. Collection: platformConfig (Server-managed via Admin SDK)
+//     Document ID: {configId}
+//     Access: all client reads and writes denied.
+//
 // =============================================================================
 
 service cloud.firestore {
@@ -167,6 +204,15 @@ service cloud.firestore {
     function hasNoPrivilegedFields(data) {
       return !data.keys().hasAny([
         'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims'
+      ]);
+    }
+
+    function hasNoUserPrivilegedOrServerFields(data) {
+      return !data.keys().hasAny([
+        'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims',
+        'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
+        'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
+        'emailVerified'
       ]);
     }
 
@@ -272,12 +318,9 @@ service cloud.firestore {
     // Domain Validators (Used in BOTH create and update)
     // =========================================================================
 
-    function isValidUserProfile(data, userId) {
+    function isValidUserProfileFields(data, userId) {
       let requiredFields = ['uid', 'email', 'displayName', 'photoURL', 'lastLoginAt'];
-      let allowedFields = ['uid', 'email', 'displayName', 'photoURL', 'lastLoginAt', 'initializedAt', 'schemaVersion'];
       return hasRequiredFields(data, requiredFields)
-        && hasOnlyAllowedFields(data, allowedFields)
-        && hasNoPrivilegedFields(data)
         && data.uid is string
         && data.uid == userId
         && isStringWithLength(data.email, 0, 320)
@@ -288,6 +331,31 @@ service cloud.firestore {
         && data.lastLoginAt is timestamp
         && (!('initializedAt' in data) || data.initializedAt is timestamp)
         && (!('schemaVersion' in data) || (data.schemaVersion is int && data.schemaVersion >= 1 && data.schemaVersion <= 100));
+    }
+
+    function isValidUserProfileCreate(data, userId) {
+      let allowedFields = [
+        'uid', 'email', 'displayName', 'photoURL', 'lastLoginAt', 'initializedAt', 'schemaVersion'
+      ];
+      return hasOnlyAllowedFields(data, allowedFields)
+        && hasNoUserPrivilegedOrServerFields(data)
+        && isValidUserProfileFields(data, userId);
+    }
+
+    function isValidUserProfileUpdate(data, existingData, userId) {
+      let clientEditableFields = [
+        'email', 'displayName', 'photoURL', 'lastLoginAt', 'initializedAt', 'schemaVersion'
+      ];
+      let protectedServerFields = [
+        'uid', 'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims',
+        'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
+        'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
+        'emailVerified'
+      ];
+      let affected = data.diff(existingData).affectedKeys();
+      return affected.hasOnly(clientEditableFields)
+        && !affected.hasAny(protectedServerFields)
+        && isValidUserProfileFields(data, userId);
     }
 
     function isValidStudent(data, studentId) {
@@ -478,15 +546,20 @@ service cloud.firestore {
     // =========================================================================
 
     match /users/{userId} {
-      allow read: if isOwner(userId);
+      allow read: if isOwner(userId)
+        && isAccountNotDisabled()
+        && (resource == null || !('status' in resource.data) || (resource.data.status != 'disabled' && resource.data.status != 'deleted'));
       allow create: if isOwner(userId)
+        && isAccountNotDisabled()
         && uidUnchanged(userId)
-        && isValidUserProfile(request.resource.data, userId);
+        && isValidUserProfileCreate(request.resource.data, userId);
       allow update: if isOwner(userId)
+        && isAccountNotDisabled()
+        && (!('status' in resource.data) || (resource.data.status != 'disabled' && resource.data.status != 'deleted'))
         && uidNotModified()
         && areImmutableFieldsUnchanged(['uid'])
-        && isValidUserProfile(request.resource.data, userId);
-      allow delete: if isOwner(userId);
+        && isValidUserProfileUpdate(request.resource.data, resource.data, userId);
+      allow delete: if false;
 
       match /students/{studentId} {
         allow read: if isOwner(userId);
@@ -555,6 +628,31 @@ service cloud.firestore {
           && isValidNotificationSettings(request.resource.data);
         allow delete: if isOwner(userId);
       }
+    }
+
+    // =========================================================================
+    // Top-Level Server-Managed Collections (Admin SDK Only for Writes)
+    // =========================================================================
+
+    match /institutions/{institutionId} {
+      allow read: if isAuthenticated()
+        && isAccountNotDisabled()
+        && hasValidInstitutionClaimIfPresent()
+        && (('role' in request.auth.token && request.auth.token.role == 'super_admin')
+            || ('institutionId' in request.auth.token && request.auth.token.institutionId == institutionId));
+      allow write: if false;
+    }
+
+    match /invitations/{invitationId} {
+      allow read, write: if false;
+    }
+
+    match /auditLogs/{logId} {
+      allow read, write: if false;
+    }
+
+    match /platformConfig/{configId} {
+      allow read, write: if false;
     }
 
     // Default deny for all other paths

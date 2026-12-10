@@ -1,13 +1,28 @@
 import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
+import { getFirestore } from 'firebase-admin/firestore';
 import type { NextFunction, Request, Response } from 'express';
+import {
+  ALL_PERMISSIONS,
+  ROLE_DEFAULT_PERMISSIONS,
+  hasPermission,
+  isAdminRole,
+  normalizeRole,
+  sanitizePermissions,
+  type AdminPermission,
+  type PlatformRole,
+} from './permissions.js';
 
 export interface AuthenticatedUser {
   uid: string;
   email: string;
+  displayName: string;
   emailVerified: boolean;
-  role: 'admin' | 'counselor';
+  role: PlatformRole;
+  permissions: AdminPermission[];
   institutionId: string | null;
+  authTime: number;
+  isProtectedInitialSuperAdmin: boolean;
 }
 
 declare global {
@@ -39,11 +54,22 @@ export function isFirebaseAuthEnforcementEnabled(): boolean {
   );
 }
 
-function getFirebaseAdminApp(): App {
+export function hasAdminServiceAccountCredentials(): boolean {
+  getFirebaseAdminApp();
+  return hasAdminCredential;
+}
+
+export function getFirebaseAdminApp(): App {
   if (adminApp) return adminApp;
   const existing = getApps();
   if (existing.length > 0) {
     adminApp = existing[0];
+    if (
+      process.env.FIREBASE_SERVICE_ACCOUNT_JSON?.trim() ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS?.trim()
+    ) {
+      hasAdminCredential = true;
+    }
     return adminApp;
   }
 
@@ -63,7 +89,10 @@ function getFirebaseAdminApp(): App {
       hasAdminCredential = true;
       return adminApp;
     } catch (err) {
-      console.error('[Security] Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration:', err instanceof Error ? err.message : 'parse error');
+      console.error(
+        '[Security] Invalid FIREBASE_SERVICE_ACCOUNT_JSON configuration:',
+        err instanceof Error ? err.message : 'parse error'
+      );
     }
   }
 
@@ -75,35 +104,84 @@ function getFirebaseAdminApp(): App {
   return adminApp;
 }
 
-function resolveRole(decoded: DecodedIdToken): 'admin' | 'counselor' {
-  const claimRole = typeof decoded.role === 'string' ? decoded.role.toLowerCase() : '';
-  if (claimRole === 'admin' || decoded.admin === true) {
+interface TrustedUserRecord {
+  role?: unknown;
+  permissions?: unknown;
+  institutionId?: unknown;
+  status?: unknown;
+  isProtectedInitialSuperAdmin?: unknown;
+  displayName?: unknown;
+}
+
+function resolveRole(decoded: DecodedIdToken, dbRecord: TrustedUserRecord | null): PlatformRole {
+  const claimRoleRaw = typeof decoded.role === 'string' ? decoded.role.trim().toLowerCase() : '';
+  const dbRoleRaw = typeof dbRecord?.role === 'string' ? dbRecord.role.trim().toLowerCase() : '';
+
+  // Claims are primary signed identity; trusted server-side DB record must align if present
+  if (claimRoleRaw === 'super_admin' && (!dbRoleRaw || dbRoleRaw === 'super_admin')) {
+    return 'super_admin';
+  }
+  if (claimRoleRaw === 'admin') {
+    if (dbRoleRaw === 'counselor' || dbRoleRaw === 'viewer') {
+      return dbRoleRaw;
+    }
     return 'admin';
   }
+  if (decoded.admin === true) {
+    return 'admin';
+  }
+
+  if (dbRoleRaw) {
+    return normalizeRole(dbRoleRaw);
+  }
+
   const email = (decoded.email ?? '').toLowerCase();
   const adminEmails = parseListEnv(process.env.ADMIN_EMAILS);
   if (email && decoded.email_verified === true && adminEmails.includes(email)) {
     return 'admin';
   }
+
   return 'counselor';
 }
 
-function hasInstitutionAccess(decoded: DecodedIdToken): { allowed: boolean; reason?: string } {
+function resolvePermissions(role: PlatformRole, dbRecord: TrustedUserRecord | null): AdminPermission[] {
+  if (role === 'super_admin') {
+    return [...ALL_PERMISSIONS];
+  }
+  if (role === 'admin') {
+    if (dbRecord && Array.isArray(dbRecord.permissions)) {
+      return sanitizePermissions(dbRecord.permissions, 'admin');
+    }
+    return [...ROLE_DEFAULT_PERMISSIONS.admin];
+  }
+  return [];
+}
+
+function hasInstitutionAccess(
+  decoded: DecodedIdToken,
+  resolvedInstitutionId: string | null,
+  role: PlatformRole
+): { allowed: boolean; reason?: string } {
+  if (role === 'super_admin') {
+    return { allowed: true };
+  }
+
   const allowedDomains = parseListEnv(process.env.ALLOWED_EMAIL_DOMAINS);
   const allowedEmails = parseListEnv(process.env.ALLOWED_EMAILS);
   const requireVerified = process.env.REQUIRE_EMAIL_VERIFIED === 'true';
 
   if (requireVerified && decoded.email_verified !== true) {
-    return { allowed: false, reason: 'Email verification is required before accessing counseling APIs.' };
+    return {
+      allowed: false,
+      reason: 'Email verification is required before accessing counseling APIs.',
+    };
   }
 
-  // If no allowlist is configured, any authenticated Firebase user in the project is allowed
   if (allowedDomains.length === 0 && allowedEmails.length === 0) {
     return { allowed: true };
   }
 
-  // Verified server-set custom claim grants institution access
-  if (typeof decoded.institutionId === 'string' && decoded.institutionId.trim().length > 0) {
+  if (resolvedInstitutionId) {
     return { allowed: true };
   }
 
@@ -125,7 +203,7 @@ function hasInstitutionAccess(decoded: DecodedIdToken): { allowed: boolean; reas
 
 /**
  * Verifies the Firebase ID token from `Authorization: Bearer <token>`.
- * Checks revocation when service account credentials are configured.
+ * Enforces token revocation, disabled status, and trusted server-side roles/permissions.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction): Promise<void> {
   const authHeader = req.headers.authorization;
@@ -151,7 +229,51 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   try {
     const app = getFirebaseAdminApp();
     const decoded = await getAuth(app).verifyIdToken(token, hasAdminCredential);
-    const access = hasInstitutionAccess(decoded);
+
+    if (decoded.disabled === true) {
+      res.status(403).json({
+        error: 'This account has been disabled by an administrator.',
+        code: 'ACCOUNT_DISABLED',
+        requestId: req.requestId,
+      });
+      return;
+    }
+
+    let dbRecord: TrustedUserRecord | null = null;
+    if (hasAdminCredential) {
+      try {
+        const snap = await getFirestore(app).doc(`users/${decoded.uid}`).get();
+        if (snap.exists) {
+          dbRecord = snap.data() as TrustedUserRecord;
+          if (dbRecord.status === 'disabled') {
+            res.status(403).json({
+              error: 'This account has been disabled by an administrator.',
+              code: 'ACCOUNT_DISABLED',
+              requestId: req.requestId,
+            });
+            return;
+          }
+        }
+      } catch (dbErr) {
+        console.warn(
+          `[Auth] Could not read trusted user record for uid=${decoded.uid}:`,
+          dbErr instanceof Error ? dbErr.message : 'error'
+        );
+      }
+    }
+
+    const role = resolveRole(decoded, dbRecord);
+    const claimInstitution =
+      typeof decoded.institutionId === 'string' && decoded.institutionId.trim()
+        ? decoded.institutionId.trim()
+        : null;
+    const dbInstitution =
+      typeof dbRecord?.institutionId === 'string' && dbRecord.institutionId.trim()
+        ? dbRecord.institutionId.trim()
+        : null;
+    const institutionId = dbInstitution ?? claimInstitution;
+
+    const access = hasInstitutionAccess(decoded, institutionId, role);
     if (!access.allowed) {
       res.status(403).json({
         error: access.reason ?? 'Insufficient permissions for this institution.',
@@ -161,21 +283,38 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       return;
     }
 
+    const permissions = resolvePermissions(role, dbRecord);
+    const displayName =
+      (typeof decoded.name === 'string' && decoded.name.trim()) ||
+      (typeof dbRecord?.displayName === 'string' && dbRecord.displayName.trim()) ||
+      decoded.email?.split('@')[0] ||
+      'User';
+
     req.authUser = {
       uid: decoded.uid,
       email: decoded.email ?? '',
+      displayName,
       emailVerified: decoded.email_verified === true,
-      role: resolveRole(decoded),
-      institutionId:
-        typeof decoded.institutionId === 'string' && decoded.institutionId.trim()
-          ? decoded.institutionId.trim()
-          : null,
+      role,
+      permissions,
+      institutionId,
+      authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : 0,
+      isProtectedInitialSuperAdmin: dbRecord?.isProtectedInitialSuperAdmin === true,
     };
 
     next();
   } catch (err) {
     const code = (err as { code?: string })?.code ?? '';
     const isRevoked = code === 'auth/id-token-revoked';
+    const isDisabled = code === 'auth/user-disabled';
+    if (isDisabled) {
+      res.status(403).json({
+        error: 'This account has been disabled by an administrator.',
+        code: 'ACCOUNT_DISABLED',
+        requestId: req.requestId,
+      });
+      return;
+    }
     res.status(401).json({
       error: isRevoked
         ? 'Your session was revoked. Please sign in again.'
@@ -195,7 +334,7 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
     });
     return;
   }
-  if (req.authUser.role !== 'admin') {
+  if (!isAdminRole(req.authUser.role)) {
     res.status(403).json({
       error: 'Administrator privileges are required for this endpoint.',
       code: 'ADMIN_REQUIRED',
@@ -204,4 +343,77 @@ export function requireAdmin(req: Request, res: Response, next: NextFunction): v
     return;
   }
   next();
+}
+
+export function requireSuperAdmin(req: Request, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({
+      error: 'Authentication required.',
+      code: 'AUTH_REQUIRED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  if (req.authUser.role !== 'super_admin') {
+    res.status(403).json({
+      error: 'Super Admin privileges are required for this operation.',
+      code: 'SUPER_ADMIN_REQUIRED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  next();
+}
+
+export function requirePermission(permission: AdminPermission) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.authUser) {
+      res.status(401).json({
+        error: 'Authentication required.',
+        code: 'AUTH_REQUIRED',
+        requestId: req.requestId,
+      });
+      return;
+    }
+    if (!hasPermission(req.authUser.role, req.authUser.permissions, permission)) {
+      res.status(403).json({
+        error: `Missing required permission (${permission}).`,
+        code: 'PERMISSION_DENIED',
+        requestId: req.requestId,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Enforces recent Firebase authentication (`auth_time`) for sensitive admin actions
+ * (promote, demote, delete account, security policy changes).
+ */
+export function requireRecentAuth(maxAgeSeconds = 1800) {
+  return (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.authUser) {
+      res.status(401).json({
+        error: 'Authentication required.',
+        code: 'AUTH_REQUIRED',
+        requestId: req.requestId,
+      });
+      return;
+    }
+    if (process.env.ENFORCE_REAUTH_FOR_SENSITIVE_ADMIN === 'false') {
+      next();
+      return;
+    }
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    if (!req.authUser.authTime || nowSeconds - req.authUser.authTime > maxAgeSeconds) {
+      res.status(428).json({
+        error: 'Recent authentication is required before performing this sensitive action. Please reauthenticate and retry.',
+        code: 'REAUTH_REQUIRED',
+        requestId: req.requestId,
+      });
+      return;
+    }
+    next();
+  };
 }

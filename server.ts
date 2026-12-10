@@ -4,7 +4,13 @@ import helmet from 'helmet';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import { isFirebaseAuthEnforcementEnabled, requireAdmin, requireAuth } from './server/auth.js';
+import { createAdminRouter, createSessionAndInviteRouter } from './server/adminRoutes.js';
+import {
+  hasAdminServiceAccountCredentials,
+  isFirebaseAuthEnforcementEnabled,
+  requireAdmin,
+  requireAuth,
+} from './server/auth.js';
 import {
   adminEndpointLimiter,
   aiTextLimiter,
@@ -245,6 +251,7 @@ app.get(
     res.json({
       requestId: req.requestId,
       authEnforcement: isFirebaseAuthEnforcementEnabled(),
+      adminCredentialsConfigured: hasAdminServiceAccountCredentials(),
       geminiKeyConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
       emailVerificationRequired: process.env.REQUIRE_EMAIL_VERIFIED === 'true',
       domainAllowlistActive: Boolean(
@@ -253,10 +260,17 @@ app.get(
       user: {
         uid: req.authUser?.uid,
         role: req.authUser?.role,
+        permissions: req.authUser?.permissions ?? [],
       },
     });
   }
 );
+
+// =============================================================================
+// Session, Invitation Acceptance & Super Admin API Routes
+// =============================================================================
+app.use('/api', smallJsonParser, createSessionAndInviteRouter());
+app.use('/api/admin', smallJsonParser, createAdminRouter());
 
 // =============================================================================
 // Protected AI Endpoints (Require Verified Firebase ID Token)

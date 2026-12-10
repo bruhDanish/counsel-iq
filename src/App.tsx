@@ -16,10 +16,13 @@ import {
   PhoneCall,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './lib/firebase';
+import { AdminApiError, fetchAuthSession } from './services/adminApi';
+import type { AuthSessionInfo } from './types/admin';
 import {
   initializeUserDatabase,
   markAllNotificationsReadInDb,
@@ -59,6 +62,8 @@ import SuccessRadarView from './components/SuccessRadarView';
 import AnalyticsKnowledgeView from './components/AnalyticsKnowledgeView';
 import FastApiBlueprintView from './components/FastApiBlueprintView';
 import NotificationsView from './components/NotificationsView';
+import AdminDashboardView from './components/admin/AdminDashboardView';
+import InviteAcceptModal from './components/InviteAcceptModal';
 import FloatingNotepad from './components/FloatingNotepad';
 import ThemeToggle from './components/ThemeToggle';
 import {
@@ -74,7 +79,8 @@ type NavTab =
   | 'radar'
   | 'analytics'
   | 'blueprint'
-  | 'notifications';
+  | 'notifications'
+  | 'admin';
 
 const DEMO_STORAGE_KEYS = {
   students: 'counseliq_demo_students_v1',
@@ -157,10 +163,51 @@ const NAV_GROUPS: Array<{
   },
 ];
 
-const ALL_NAV_ITEMS = NAV_GROUPS.flatMap((g) => g.items);
+const ADMIN_NAV_ITEM = {
+  id: 'admin' as NavTab,
+  label: 'Super Admin',
+  breadcrumb: 'Platform Administration',
+  icon: ShieldCheck,
+};
+
+const ALL_NAV_ITEMS = [...NAV_GROUPS.flatMap((g) => g.items), ADMIN_NAV_ITEM];
 
 export default function App() {
-  const [activeTab, setActiveTab] = useState<NavTab>('copilot');
+  const [activeTab, setActiveTabState] = useState<NavTab>(() => {
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+      return 'admin';
+    }
+    return 'copilot';
+  });
+  const [pendingInviteToken, setPendingInviteToken] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    const params = new URLSearchParams(window.location.search);
+    return params.get('inviteToken');
+  });
+  const [adminSession, setAdminSession] = useState<AuthSessionInfo | null>(null);
+  const [sessionResolved, setSessionResolved] = useState<boolean>(!isFirebaseConfigured);
+
+  const setActiveTab = useCallback((nextTab: NavTab) => {
+    setActiveTabState(nextTab);
+    if (typeof window !== 'undefined') {
+      const targetPath = nextTab === 'admin' ? '/admin' : '/';
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ tab: nextTab }, '', targetPath);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const onPopState = () => {
+      if (window.location.pathname.startsWith('/admin')) {
+        setActiveTabState('admin');
+      } else {
+        setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
+      }
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
@@ -228,8 +275,13 @@ export default function App() {
     setDbInitialized(false);
     setWorkspaceLoaded(false);
     setNotificationsLoaded(false);
+    setAdminSession(null);
+    setSessionResolved(!isFirebaseConfigured);
     setDbError(null);
-    setActiveTab('copilot');
+    setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
+    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+      window.history.replaceState({}, '', '/');
+    }
     clearSensitiveBrowserStorage();
   }, []);
 
@@ -418,6 +470,48 @@ export default function App() {
       unsubNotifSettings?.();
     };
   }, [authUser]);
+
+  const refreshAdminSession = useCallback(async () => {
+    if (!authUser || !isFirebaseConfigured) {
+      setAdminSession(null);
+      setSessionResolved(true);
+      return;
+    }
+    try {
+      const info = await fetchAuthSession();
+      if (activeUidRef.current === authUser.uid) {
+        setAdminSession(info);
+      }
+    } catch (err) {
+      if (
+        err instanceof AdminApiError &&
+        err.status === 403 &&
+        err.code === 'ACCOUNT_DISABLED' &&
+        auth
+      ) {
+        setToastMessage('Your account has been disabled by an administrator.');
+        void signOut(auth);
+        return;
+      }
+      if (activeUidRef.current === authUser.uid) {
+        setAdminSession(null);
+      }
+    } finally {
+      if (activeUidRef.current === authUser.uid) {
+        setSessionResolved(true);
+      }
+    }
+  }, [authUser]);
+
+  useEffect(() => {
+    if (!authUser || !isFirebaseConfigured) {
+      setAdminSession(null);
+      setSessionResolved(true);
+      return;
+    }
+    setSessionResolved(false);
+    void refreshAdminSession();
+  }, [authUser, refreshAdminSession]);
 
   // Persist to localStorage ONLY in offline demo mode (when Firebase Auth is not configured)
   useEffect(() => {
@@ -940,6 +1034,53 @@ export default function App() {
               </div>
             </div>
           ))}
+          {adminSession && (adminSession.role === 'super_admin' || adminSession.role === 'admin') && (
+            <div className="space-y-1.5">
+              {!isCompact && (
+                <div className="px-3 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--text-muted)] truncate">
+                  ADMINISTRATION
+                </div>
+              )}
+              <div className="space-y-1">
+                <button
+                  type="button"
+                  title={isCompact ? ADMIN_NAV_ITEM.label : undefined}
+                  aria-label={ADMIN_NAV_ITEM.label}
+                  onClick={() => {
+                    setActiveTab('admin');
+                    if (isMobile) setMobileMenuOpen(false);
+                  }}
+                  className={`relative w-full flex items-center ${
+                    isCompact ? 'justify-center px-2 py-2.5' : 'justify-between gap-2 px-3 py-2.5'
+                  } rounded-[8px] font-mono text-[13px] transition-colors whitespace-nowrap ${
+                    activeTab === 'admin'
+                      ? 'bg-[var(--bg-nav-active)] text-[var(--text-primary)] font-bold border border-[var(--border-primary)] shadow-[var(--shadow-subtle)]'
+                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)] hover:text-[var(--text-primary)] font-normal border border-transparent'
+                  }`}
+                >
+                  {activeTab === 'admin' && !isCompact && (
+                    <span
+                      className="absolute left-1 top-1/2 -translate-y-1/2 w-[3px] h-4 rounded-full bg-[var(--btn-primary-bg)]"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    className={`flex items-center gap-2.5 min-w-0 ${
+                      activeTab === 'admin' && !isCompact ? 'pl-1.5' : ''
+                    }`}
+                  >
+                    <ShieldCheck className="w-[18px] h-[18px] shrink-0" />
+                    {!isCompact && <span className="truncate">{ADMIN_NAV_ITEM.label}</span>}
+                  </span>
+                  {!isCompact && (
+                    <span className="font-mono text-[9px] uppercase font-bold px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)] shrink-0">
+                      {adminSession.role === 'super_admin' ? 'ROOT' : 'ADMIN'}
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
         </nav>
 
         {/* Counselor Switcher, Firebase Account & Session Controls */}
@@ -1331,10 +1472,68 @@ export default function App() {
                   onOpenNotificationTarget={handleOpenNotificationTarget}
                 />
               )}
+
+              {activeTab === 'admin' && (
+                !sessionResolved ? (
+                  <div className="ciq-card p-8 flex items-center justify-center gap-3 text-sm text-[var(--text-secondary)]">
+                    <Loader2 className="w-4 h-4 animate-spin text-[var(--text-primary)]" />
+                    <span>Verifying administrative authorization...</span>
+                  </div>
+                ) : adminSession &&
+                  (adminSession.role === 'super_admin' || adminSession.role === 'admin') ? (
+                  <AdminDashboardView
+                    session={adminSession}
+                    onExitAdmin={() => setActiveTab('copilot')}
+                    onToast={showToast}
+                  />
+                ) : (
+                  <div className="ciq-card p-6 sm:p-8 max-w-lg mx-auto space-y-3 text-center">
+                    <ShieldAlert className="w-8 h-8 mx-auto text-[var(--text-primary)]" />
+                    <h2 className="font-mono text-base font-bold text-[var(--text-primary)]">
+                      Administrator Privileges Required
+                    </h2>
+                    <p className="text-xs text-[var(--text-secondary)]">
+                      The <code>/admin</code> console is restricted to verified Super Admin and authorized Admin accounts.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('copilot')}
+                      className="ciq-btn-primary mx-auto"
+                    >
+                      Return to Live Co-Pilot
+                    </button>
+                  </div>
+                )
+              )}
             </>
           )}
         </main>
       </div>
+
+      {pendingInviteToken && authUser && (
+        <InviteAcceptModal
+          token={pendingInviteToken}
+          userEmail={authUser.email ?? ''}
+          onDismiss={() => {
+            setPendingInviteToken(null);
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('inviteToken');
+              window.history.replaceState({}, '', url.pathname + url.search);
+            }
+          }}
+          onAccepted={(msg) => {
+            setPendingInviteToken(null);
+            if (typeof window !== 'undefined') {
+              const url = new URL(window.location.href);
+              url.searchParams.delete('inviteToken');
+              window.history.replaceState({}, '', url.pathname + url.search);
+            }
+            showToast(msg);
+            void refreshAdminSession();
+          }}
+        />
+      )}
 
       {/* Persistent Student-Wise Floating Notepad across all tabs */}
       <FloatingNotepad activeStudent={selectedStudent} userId={authUser?.uid ?? null} />

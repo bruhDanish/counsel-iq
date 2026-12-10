@@ -62,7 +62,7 @@ export function corsGuard(req: Request, res: Response, next: NextFunction): void
   if (isSameHost || allowed.has(origin)) {
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Vary', 'Origin');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
@@ -473,3 +473,135 @@ export const followupPlanOutputSchema = z.object({
   doNotPitch: z.array(z.string()),
   recommendedWindow: z.string(),
 });
+
+// =============================================================================
+// Super Admin & User Administration Validation Schemas (Strict)
+// =============================================================================
+
+export const platformRoleSchema = z.enum(['super_admin', 'admin', 'counselor', 'viewer']);
+
+export const adminPermissionSchema = z.enum([
+  'users.view',
+  'users.create',
+  'users.edit',
+  'users.disable',
+  'users.delete',
+  'admins.view',
+  'admins.promote',
+  'admins.demote',
+  'institutions.view',
+  'institutions.create',
+  'institutions.edit',
+  'institutions.delete',
+  'analytics.view',
+  'audit_logs.view',
+  'settings.manage',
+]);
+
+export const adminCreateUserSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    email: z.string().trim().email().max(320),
+    institutionId: z.string().trim().max(128).nullable().optional(),
+    role: platformRoleSchema.default('counselor'),
+    permissions: z.array(adminPermissionSchema).max(20).optional(),
+    provisionMethod: z.enum(['invite', 'direct']).default('invite'),
+  })
+  .strict();
+
+export const adminUpdateUserSchema = z
+  .object({
+    displayName: z.string().trim().min(1).max(120).optional(),
+    institutionId: z.string().trim().max(128).nullable().optional(),
+    role: platformRoleSchema.optional(),
+    status: z.enum(['active', 'disabled']).optional(),
+  })
+  .strict();
+
+export const adminDeleteUserSchema = z
+  .object({
+    confirmEmail: z.string().trim().email().max(320),
+    reassignToUid: z.string().trim().min(1).max(128).nullable().optional(),
+  })
+  .strict();
+
+export const adminPromoteSchema = z
+  .object({
+    role: z.enum(['admin', 'super_admin']).default('admin'),
+    permissions: z.array(adminPermissionSchema).max(20).optional(),
+    institutionId: z.string().trim().max(128).nullable().optional(),
+    reason: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
+export const adminDemoteSchema = z
+  .object({
+    nextRole: z.enum(['counselor', 'viewer']).default('counselor'),
+    revokeTokens: z.boolean().default(true),
+    reason: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
+export const adminUpdatePermissionsSchema = z
+  .object({
+    permissions: z.array(adminPermissionSchema).max(20),
+  })
+  .strict();
+
+export const adminCreateInstitutionSchema = z
+  .object({
+    name: z.string().trim().min(2).max(160),
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(32)
+      .regex(/^[a-zA-Z0-9_-]+$/),
+    campuses: z.array(z.string().trim().min(1).max(80)).max(25).default(['Pune']),
+    contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
+    adminUids: z.array(z.string().trim().min(1).max(128)).max(25).optional(),
+  })
+  .strict();
+
+export const adminUpdateInstitutionSchema = z
+  .object({
+    name: z.string().trim().min(2).max(160).optional(),
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(32)
+      .regex(/^[a-zA-Z0-9_-]+$/)
+      .optional(),
+    campuses: z.array(z.string().trim().min(1).max(80)).max(25).optional(),
+    contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
+    status: z.enum(['active', 'inactive']).optional(),
+    adminUids: z.array(z.string().trim().min(1).max(128)).max(25).optional(),
+  })
+  .strict();
+
+export const adminCreateInvitationSchema = z
+  .object({
+    name: z.string().trim().min(1).max(120),
+    email: z.string().trim().email().max(320),
+    institutionId: z.string().trim().max(128).nullable().optional(),
+    role: platformRoleSchema.default('counselor'),
+    permissions: z.array(adminPermissionSchema).max(20).optional(),
+    expiresInDays: z.number().int().min(1).max(30).default(7),
+  })
+  .strict();
+
+export const acceptInvitationSchema = z
+  .object({
+    token: z.string().trim().min(16).max(256),
+  })
+  .strict();
+
+export const platformSecuritySettingsSchema = z
+  .object({
+    requireEmailVerifiedForPrivilege: z.boolean().optional(),
+    allowPublicSignup: z.boolean().optional(),
+    reauthWindowMinutes: z.number().int().min(5).max(120).optional(),
+    allowedDomains: z.array(z.string().trim().min(2).max(120)).max(50).optional(),
+  })
+  .strict();
