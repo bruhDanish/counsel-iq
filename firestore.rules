@@ -252,50 +252,41 @@ service cloud.firestore {
         && (url.matches("^https://.*") || url.matches("^http://.*"));
     }
 
-    function isValidList(listVal, maxSize) {
-      return listVal is list && listVal.size() <= maxSize;
-    }
-
     function isValidStringList(listVal, maxSize, maxItemLen) {
-      return isValidList(listVal, maxSize)
-        && (listVal.size() == 0 || isStringWithLength(listVal[0], 0, maxItemLen));
-    }
-
-    function isValidConcernItem(item) {
-      let keys = ['topic', 'detail', 'severity'];
-      return item is map
-        && hasRequiredFields(item, keys)
-        && hasOnlyAllowedFields(item, keys)
-        && isStringWithLength(item.topic, 0, 200)
-        && isStringWithLength(item.detail, 0, 2000)
-        && isStringWithLength(item.severity, 1, 40);
+      return listVal is list
+        && listVal.size() <= maxSize
+        && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= maxItemLen));
     }
 
     function isValidConcernsList(listVal) {
-      return isValidList(listVal, 30)
-        && (listVal.size() == 0 || isValidConcernItem(listVal[0]));
-    }
-
-    function isValidCommitmentItem(item) {
-      let keys = ['id', 'owner', 'promise', 'deadline', 'status', 'createdAt'];
-      return item is map
-        && hasRequiredFields(item, keys)
-        && hasOnlyAllowedFields(item, keys)
-        && isStringWithLength(item.id, 1, 100)
-        && isStringWithLength(item.owner, 1, 100)
-        && isStringWithLength(item.promise, 0, 1000)
-        && isStringWithLength(item.deadline, 0, 120)
-        && item.status in ['Pending', 'Completed', 'Overdue']
-        && isStringWithLength(item.createdAt, 1, 60);
+      return listVal is list
+        && listVal.size() <= 30
+        && (listVal.size() == 0
+          || (listVal[0] is map
+            && listVal[0].keys().hasAll(['topic', 'detail', 'severity'])
+            && listVal[0].keys().hasOnly(['topic', 'detail', 'severity'])
+            && listVal[0].topic is string && listVal[0].topic.size() <= 200
+            && listVal[0].detail is string && listVal[0].detail.size() <= 2000
+            && listVal[0].severity is string && listVal[0].severity.size() >= 1 && listVal[0].severity.size() <= 40));
     }
 
     function isValidCommitmentsList(listVal) {
-      return isValidList(listVal, 50)
-        && (listVal.size() == 0 || isValidCommitmentItem(listVal[0]));
+      return listVal is list
+        && listVal.size() <= 50
+        && (listVal.size() == 0
+          || (listVal[0] is map
+            && listVal[0].keys().hasAll(['id', 'owner', 'promise', 'deadline', 'status', 'createdAt'])
+            && listVal[0].keys().hasOnly(['id', 'owner', 'promise', 'deadline', 'status', 'createdAt'])
+            && listVal[0].id is string && listVal[0].id.size() >= 1 && listVal[0].id.size() <= 100
+            && listVal[0].owner is string && listVal[0].owner.size() >= 1 && listVal[0].owner.size() <= 100
+            && listVal[0].promise is string && listVal[0].promise.size() <= 1000
+            && listVal[0].deadline is string && listVal[0].deadline.size() <= 120
+            && listVal[0].status in ['Pending', 'Completed', 'Overdue']
+            && listVal[0].createdAt is string && listVal[0].createdAt.size() >= 1 && listVal[0].createdAt.size() <= 60));
     }
 
     function isNumberInRange(val, minVal, maxVal) {
-      return val is number && val >= minVal && val <= maxVal;
+      return (val is int || val is float) && val >= minVal && val <= maxVal;
     }
 
     function isValidCampus(campus) {
@@ -399,22 +390,22 @@ service cloud.firestore {
     }
 
     function isValidFollowupRecommendations(fr) {
-      let keys = ['bestTimeToCall', 'openingTalkingPoints', 'avoidMentioning'];
       return fr is map
-        && hasRequiredFields(fr, keys)
-        && hasOnlyAllowedFields(fr, keys)
-        && isStringWithLength(fr.bestTimeToCall, 0, 300)
-        && isValidStringList(fr.openingTalkingPoints, 20, 1000)
-        && isValidStringList(fr.avoidMentioning, 20, 500);
+        && fr.keys().hasAll(['bestTimeToCall', 'openingTalkingPoints', 'avoidMentioning'])
+        && fr.keys().hasOnly(['bestTimeToCall', 'openingTalkingPoints', 'avoidMentioning'])
+        && fr.bestTimeToCall is string && fr.bestTimeToCall.size() <= 300
+        && fr.openingTalkingPoints is list && fr.openingTalkingPoints.size() <= 20
+        && (fr.openingTalkingPoints.size() == 0 || (fr.openingTalkingPoints[0] is string && fr.openingTalkingPoints[0].size() <= 1000))
+        && fr.avoidMentioning is list && fr.avoidMentioning.size() <= 20
+        && (fr.avoidMentioning.size() == 0 || (fr.avoidMentioning[0] is string && fr.avoidMentioning[0].size() <= 500));
     }
 
     function isValidEmailDraft(ed) {
-      let keys = ['subject', 'body'];
       return ed is map
-        && hasRequiredFields(ed, keys)
-        && hasOnlyAllowedFields(ed, keys)
-        && isStringWithLength(ed.subject, 0, 300)
-        && isStringWithLength(ed.body, 0, 10000);
+        && ed.keys().hasAll(['subject', 'body'])
+        && ed.keys().hasOnly(['subject', 'body'])
+        && ed.subject is string && ed.subject.size() <= 300
+        && ed.body is string && ed.body.size() <= 10000;
     }
 
     function isValidCallRecord(data, callId) {
@@ -427,37 +418,40 @@ service cloud.firestore {
         'followupRecommendations', 'whatsappDraft', 'emailDraft',
         'atRiskFlag', 'atRiskReason'
       ];
-      return hasRequiredFields(data, fields)
-        && hasOnlyAllowedFields(data, fields)
+      return data.keys().hasAll(fields)
+        && data.keys().hasOnly(fields)
         && hasNoPrivilegedFields(data)
-        && isStringWithLength(data.id, 1, 100)
+        && data.id is string && data.id.size() >= 1 && data.id.size() <= 100
         && data.id == callId
-        && isStringWithLength(data.studentId, 1, 100)
-        && isStringWithLength(data.counselorName, 1, 120)
-        && isValidCampus(data.campus)
-        && isStringWithLength(data.date, 1, 60)
-        && isNumberInRange(data.durationSec, 0, 86400)
+        && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 100
+        && data.counselorName is string && data.counselorName.size() >= 1 && data.counselorName.size() <= 120
+        && data.campus in ['Pune', 'Bengaluru', 'Delhi NCR']
+        && data.date is string && data.date.size() >= 1 && data.date.size() <= 60
+        && (data.durationSec is int || data.durationSec is float) && data.durationSec >= 0 && data.durationSec <= 86400
         && data.source in ['Live Co-Pilot', 'Uploaded Recording']
-        && isStringWithLength(data.transcript, 0, 100000)
-        && isStringWithLength(data.detectedLanguage, 1, 100)
-        && isValidStringList(data.summaryBullets, 20, 1000)
-        && isValidStringList(data.studentInterests, 30, 300)
+        && data.transcript is string && data.transcript.size() <= 100000
+        && data.detectedLanguage is string && data.detectedLanguage.size() >= 1 && data.detectedLanguage.size() <= 100
+        && data.summaryBullets is list && data.summaryBullets.size() <= 20
+        && (data.summaryBullets.size() == 0 || (data.summaryBullets[0] is string && data.summaryBullets[0].size() <= 1000))
+        && data.studentInterests is list && data.studentInterests.size() <= 30
+        && (data.studentInterests.size() == 0 || (data.studentInterests[0] is string && data.studentInterests[0].size() <= 300))
         && isValidConcernsList(data.concernsAndObjections)
-        && isValidStringList(data.pendingQueries, 30, 1000)
+        && data.pendingQueries is list && data.pendingQueries.size() <= 30
+        && (data.pendingQueries.size() == 0 || (data.pendingQueries[0] is string && data.pendingQueries[0].size() <= 1000))
         && isValidCommitmentsList(data.commitments)
-        && isValidLeadTemperature(data.leadTemperature)
-        && isStringWithLength(data.leadRationale, 0, 1000)
-        && isValidStudentSentiment(data.studentSentiment)
-        && isValidParentSentiment(data.parentSentiment)
-        && isNumberInRange(data.talkToListenRatio, 0, 100)
-        && isNumberInRange(data.empathyScore, 0, 100)
-        && isNumberInRange(data.checklistCoveredCount, 0, 50)
-        && isNumberInRange(data.checklistTotalCount, 1, 50)
+        && data.leadTemperature in ['Hot', 'Warm', 'Cold']
+        && data.leadRationale is string && data.leadRationale.size() <= 1000
+        && data.studentSentiment in ['Positive', 'Neutral', 'Hesitant', 'Concerned']
+        && data.parentSentiment in ['Positive', 'Neutral', 'Hesitant', 'Concerned', 'Not Present']
+        && (data.talkToListenRatio is int || data.talkToListenRatio is float) && data.talkToListenRatio >= 0 && data.talkToListenRatio <= 100
+        && (data.empathyScore is int || data.empathyScore is float) && data.empathyScore >= 0 && data.empathyScore <= 100
+        && (data.checklistCoveredCount is int || data.checklistCoveredCount is float) && data.checklistCoveredCount >= 0 && data.checklistCoveredCount <= 50
+        && (data.checklistTotalCount is int || data.checklistTotalCount is float) && data.checklistTotalCount >= 1 && data.checklistTotalCount <= 50
         && isValidFollowupRecommendations(data.followupRecommendations)
-        && isStringWithLength(data.whatsappDraft, 0, 4000)
+        && data.whatsappDraft is string && data.whatsappDraft.size() <= 4000
         && isValidEmailDraft(data.emailDraft)
         && data.atRiskFlag is bool
-        && isStringWithLength(data.atRiskReason, 0, 1000);
+        && data.atRiskReason is string && data.atRiskReason.size() <= 1000;
     }
 
     function isValidKnowledgeBaseItem(data, kbId) {
