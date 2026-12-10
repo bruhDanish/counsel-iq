@@ -91,7 +91,7 @@ function userOrIpKey(req: Request): string {
 
 export const generalApiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 120,
+  max: 300,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   keyGenerator: (req) => `ip:${ipKeyGenerator(req.ip ?? '127.0.0.1')}`,
@@ -118,11 +118,20 @@ export const audioTranscribeLimiter = rateLimit({
 
 export const adminEndpointLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 30,
+  max: 300,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
   keyGenerator: userOrIpKey,
-  message: { error: 'Administrator API rate limit exceeded.' },
+  message: { error: 'Administrator API rate limit exceeded. Please wait a moment before refreshing.' },
+});
+
+export const adminMutationLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 60,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Administrator mutation rate limit exceeded. Please wait before submitting more changes.' },
 });
 
 // =============================================================================

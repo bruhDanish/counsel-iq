@@ -40,6 +40,7 @@ import {
   adminDeleteUserSchema,
   adminDemoteSchema,
   adminEndpointLimiter,
+  adminMutationLimiter,
   adminPromoteSchema,
   adminUpdateInstitutionSchema,
   adminUpdatePermissionsSchema,
@@ -133,6 +134,13 @@ export function createAdminRouter() {
   const router = express.Router();
 
   router.use(requireAuth, requireAdmin, adminEndpointLimiter);
+  router.use((req, res, next) => {
+    if (req.method === 'GET' || req.method === 'HEAD' || req.method === 'OPTIONS') {
+      next();
+      return;
+    }
+    adminMutationLimiter(req, res, next);
+  });
 
   router.get('/dashboard', requirePermission('analytics.view'), async (req: Request, res: Response) => {
     try {
