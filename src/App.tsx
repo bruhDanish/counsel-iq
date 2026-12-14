@@ -1022,6 +1022,35 @@ export default function App() {
     [handleMarkNotificationRead, students]
   );
 
+  const handleGlobalSearchNavigate = useCallback(
+    (target: SearchDeepLinkTarget) => {
+      if (target.studentId) {
+        const matched = students.find((s) => s.id === target.studentId);
+        if (matched) {
+          setSelectedStudentId(matched.id);
+        }
+      }
+
+      setDeepLinkState((prev) => ({
+        seq: prev.seq + 1,
+        callId: target.callId,
+        notificationId: target.notificationId,
+        kbCampus: target.kbCampus,
+        adminSection: target.adminSection,
+        adminSearchTerm: target.adminSearchTerm,
+        highlightTerm: target.highlightTerm,
+      }));
+
+      if (target.openNotepad) {
+        setNotepadOpenSignal((n) => n + 1);
+      }
+
+      setActiveTabState(target.tab);
+      pushNavHistory(target.tab, target.studentId);
+    },
+    [students, pushNavHistory]
+  );
+
   if (authLoading || authFlowState === 'initializing') {
     return <AuthLoadingScreen message="Verifying your account..." />;
   }
@@ -1102,34 +1131,6 @@ export default function App() {
   const currentNav = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? ALL_NAV_ITEMS[0];
   const activeCounselor =
     COUNSELORS.find((c) => c.name === activeCounselorName) ?? COUNSELORS[0];
-  const handleGlobalSearchNavigate = useCallback(
-    (target: SearchDeepLinkTarget) => {
-      if (target.studentId) {
-        const matched = students.find((s) => s.id === target.studentId);
-        if (matched) {
-          setSelectedStudentId(matched.id);
-        }
-      }
-
-      setDeepLinkState((prev) => ({
-        seq: prev.seq + 1,
-        callId: target.callId,
-        notificationId: target.notificationId,
-        kbCampus: target.kbCampus,
-        adminSection: target.adminSection,
-        adminSearchTerm: target.adminSearchTerm,
-        highlightTerm: target.highlightTerm,
-      }));
-
-      if (target.openNotepad) {
-        setNotepadOpenSignal((n) => n + 1);
-      }
-
-      setActiveTabState(target.tab);
-      pushNavHistory(target.tab, target.studentId);
-    },
-    [students, pushNavHistory]
-  );
 
   const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
 
