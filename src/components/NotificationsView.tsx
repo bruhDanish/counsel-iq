@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -28,6 +28,8 @@ interface NotificationsViewProps {
   onMarkAsRead: (notificationId: string) => void;
   onMarkAllAsRead: () => void;
   onOpenNotificationTarget: (notification: AppNotification) => void;
+  deepLinkNotificationId?: string | null;
+  deepLinkSeq?: number;
 }
 
 const BUCKET_META: Array<{ key: NotificationBucket; label: string }> = [
@@ -46,9 +48,23 @@ export default function NotificationsView({
   onMarkAsRead,
   onMarkAllAsRead,
   onOpenNotificationTarget,
+  deepLinkNotificationId,
+  deepLinkSeq,
 }: NotificationsViewProps) {
   const [filter, setFilter] = useState<NotificationFilter>('all');
   const [showSettings, setShowSettings] = useState(false);
+
+  useEffect(() => {
+    if (!deepLinkSeq || !deepLinkNotificationId) return;
+    setFilter('all');
+    const timer = window.setTimeout(() => {
+      document.getElementById(`notif-card-${deepLinkNotificationId}`)?.scrollIntoView({
+        behavior: 'smooth',
+        block: 'center',
+      });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [deepLinkNotificationId, deepLinkSeq]);
 
   const studentIds = useMemo(() => new Set(students.map((s) => s.id)), [students]);
 
@@ -291,11 +307,15 @@ export default function NotificationsView({
                 {group.items.map((item) => {
                   const isUnread = item.status === 'unread';
                   const studentAvailable = studentIds.has(item.studentId);
+                  const isHighlighted = deepLinkNotificationId === item.notificationId;
                   return (
                     <div
                       key={item.notificationId}
+                      id={`notif-card-${item.notificationId}`}
                       className={`px-4 sm:px-5 py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 transition-colors ${
-                        isUnread
+                        isHighlighted
+                          ? 'bg-[var(--bg-secondary)] ring-1 ring-inset ring-[var(--border-strong)]'
+                          : isUnread
                           ? 'bg-[var(--bg-card)]'
                           : 'bg-[var(--bg-elevated)] opacity-85'
                       }`}

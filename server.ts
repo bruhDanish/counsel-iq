@@ -5,6 +5,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createAdminRouter, createSessionAndInviteRouter } from './server/adminRoutes.js';
+import { createSearchRouter } from './server/searchRoutes.js';
 import {
   hasAdminServiceAccountCredentials,
   isFirebaseAuthEnforcementEnabled,
@@ -270,6 +271,7 @@ app.get(
 // Session, Invitation Acceptance & Super Admin API Routes
 // =============================================================================
 app.use('/api', smallJsonParser, createSessionAndInviteRouter());
+app.use('/api', smallJsonParser, createSearchRouter());
 app.use('/api/admin', smallJsonParser, createAdminRouter());
 
 // =============================================================================

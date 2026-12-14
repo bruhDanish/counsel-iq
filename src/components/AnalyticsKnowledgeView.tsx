@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Plus, X } from 'lucide-react';
 import type { CallRecord, Campus, KnowledgeBaseItem, StudentProfile } from '../types';
 
@@ -7,6 +7,8 @@ interface AnalyticsKnowledgeViewProps {
   calls: CallRecord[];
   knowledgeBase: KnowledgeBaseItem[];
   onAddKnowledgeItem: (item: Omit<KnowledgeBaseItem, 'id' | 'updatedAt'>) => void;
+  deepLinkCampus?: string | null;
+  deepLinkSeq?: number;
 }
 
 const CAMPUSES: Campus[] = ['Pune', 'Bengaluru', 'Delhi NCR'];
@@ -16,8 +18,23 @@ export default function AnalyticsKnowledgeView({
   calls,
   knowledgeBase,
   onAddKnowledgeItem,
+  deepLinkCampus,
+  deepLinkSeq,
 }: AnalyticsKnowledgeViewProps) {
   const [kbCampusFilter, setKbCampusFilter] = useState<'All' | Campus | 'All Campuses'>('All');
+
+  useEffect(() => {
+    if (!deepLinkSeq || !deepLinkCampus) return;
+    if (
+      deepLinkCampus === 'All' ||
+      deepLinkCampus === 'Pune' ||
+      deepLinkCampus === 'Bengaluru' ||
+      deepLinkCampus === 'Delhi NCR' ||
+      deepLinkCampus === 'All Campuses'
+    ) {
+      setKbCampusFilter(deepLinkCampus);
+    }
+  }, [deepLinkCampus, deepLinkSeq]);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newCampus, setNewCampus] = useState<Campus | 'All Campuses'>('All Campuses');

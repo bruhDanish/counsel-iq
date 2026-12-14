@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -33,6 +33,9 @@ interface StudentDirectoryViewProps {
   onAddStudent: (student: Omit<StudentProfile, 'id'>) => void;
   onStartLiveCallForStudent: (studentId: string) => void;
   onToggleCommitmentStatus: (callId: string, commitmentId: string) => void;
+  deepLinkCallId?: string | null;
+  deepLinkSeq?: number;
+  highlightTerm?: string | null;
 }
 
 function getStudentCategory(student: StudentProfile, callCount: number): 'existing' | 'lead' {
@@ -55,12 +58,25 @@ export default function StudentDirectoryView({
   onAddStudent,
   onStartLiveCallForStudent,
   onToggleCommitmentStatus,
+  deepLinkCallId,
+  deepLinkSeq,
+  highlightTerm,
 }: StudentDirectoryViewProps) {
   const [searchQuery, setSearchQuery] = useState('');
   const [tempFilter, setTempFilter] = useState<'All' | LeadTemperature>('All');
   const [campusFilter, setCampusFilter] = useState<'All' | Campus>('All');
   const [expandedCallId, setExpandedCallId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!deepLinkSeq || !deepLinkCallId) return;
+    setExpandedCallId(deepLinkCallId);
+    const timer = window.setTimeout(() => {
+      const el = document.getElementById(`call-record-${deepLinkCallId}`);
+      el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 80);
+    return () => window.clearTimeout(timer);
+  }, [deepLinkCallId, deepLinkSeq]);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
   const [formCategory, setFormCategory] = useState<'lead' | 'existing'>('lead');
@@ -799,8 +815,17 @@ export default function StudentDirectoryView({
               <div className="divide-y divide-[var(--border-primary)] border border-[var(--border-primary)] rounded-[8px]">
                 {studentCalls.map((call) => {
                   const isExpanded = expandedCallId === call.id;
+                  const isHighlightedCall = Boolean(
+                    deepLinkCallId === call.id && highlightTerm?.trim()
+                  );
                   return (
-                    <div key={call.id} className="p-4 sm:p-5 space-y-4">
+                    <div
+                      key={call.id}
+                      id={`call-record-${call.id}`}
+                      className={`p-4 sm:p-5 space-y-4 transition-colors ${
+                        isHighlightedCall ? 'bg-[var(--bg-elevated)] ring-1 ring-inset ring-[var(--border-strong)]' : ''
+                      }`}
+                    >
                       <div className="flex flex-wrap items-baseline justify-between gap-3">
                         <div className="min-w-0">
                           <div className="font-mono text-[13px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">

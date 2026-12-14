@@ -30,6 +30,7 @@ interface NotepadPosition {
 interface FloatingNotepadProps {
   activeStudent?: StudentProfile | null;
   userId?: string | null;
+  externalOpenSignal?: number;
 }
 
 function getSessionDraftKey(userId: string, studentId: string): string {
@@ -60,7 +61,7 @@ function clearSessionDraft(userId: string, studentId: string): void {
   }
 }
 
-function loadDemoNotesMap(): Record<string, StudentNote> {
+export function loadDemoNotesMap(): Record<string, StudentNote> {
   try {
     const raw = localStorage.getItem(DEMO_NOTES_STORAGE_KEY);
     if (!raw) return {};
@@ -111,7 +112,11 @@ function clampToViewport(pos: NotepadPosition, width: number, height: number): N
   };
 }
 
-export default function FloatingNotepad({ activeStudent, userId }: FloatingNotepadProps) {
+export default function FloatingNotepad({
+  activeStudent,
+  userId,
+  externalOpenSignal,
+}: FloatingNotepadProps) {
   const studentId = activeStudent?.id ?? '';
 
   const [isOpen, setIsOpen] = useState<boolean>(() => {
@@ -121,6 +126,12 @@ export default function FloatingNotepad({ activeStudent, userId }: FloatingNotep
       return false;
     }
   });
+
+  useEffect(() => {
+    if (externalOpenSignal && externalOpenSignal > 0) {
+      setIsOpen(true);
+    }
+  }, [externalOpenSignal]);
 
   const [notes, setNotes] = useState<string>(() => {
     if (!studentId || userId) return '';

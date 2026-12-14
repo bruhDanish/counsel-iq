@@ -73,8 +73,11 @@ import {
   type AuthFlowState,
 } from './components/AuthStatusScreens';
 import { diagAuth } from './utils/authDiagnostics';
-import FloatingNotepad from './components/FloatingNotepad';
+import FloatingNotepad, { loadDemoNotesMap } from './components/FloatingNotepad';
+import GlobalSearch from './components/GlobalSearch';
 import ThemeToggle from './components/ThemeToggle';
+import { clearSearchCache } from './services/searchApi';
+import type { SearchAdminSection, SearchDeepLinkTarget } from './types/search';
 import {
   DEFAULT_NOTIFICATION_SETTINGS,
   deriveEligibleNotifications,
@@ -181,10 +184,26 @@ const ADMIN_NAV_ITEM = {
 
 const ALL_NAV_ITEMS = [...NAV_GROUPS.flatMap((g) => g.items), ADMIN_NAV_ITEM];
 
+const VALID_NAV_TABS = new Set<NavTab>([
+  'copilot',
+  'recording',
+  'students',
+  'radar',
+  'analytics',
+  'blueprint',
+  'notifications',
+  'admin',
+]);
+
 export default function App() {
   const [activeTab, setActiveTabState] = useState<NavTab>(() => {
-    if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
+    if (typeof window === 'undefined') return 'copilot';
+    if (window.location.pathname.startsWith('/admin')) {
       return 'admin';
+    }
+    const tabParam = new URLSearchParams(window.location.search).get('tab') as NavTab | null;
+    if (tabParam && tabParam !== 'admin' && VALID_NAV_TABS.has(tabParam)) {
+      return tabParam;
     }
     return 'copilot';
   });
@@ -195,23 +214,61 @@ export default function App() {
   });
   const [adminSession, setAdminSession] = useState<AuthSessionInfo | null>(null);
   const [sessionResolved, setSessionResolved] = useState<boolean>(!isFirebaseConfigured);
+  const [notepadOpenSignal, setNotepadOpenSignal] = useState(0);
+  const [deepLinkState, setDeepLinkState] = useState<{
+    seq: number;
+    callId?: string;
+    notificationId?: string;
+    kbCampus?: string;
+    adminSection?: SearchAdminSection;
+    adminSearchTerm?: string;
+    highlightTerm?: string;
+  }>({ seq: 0 });
 
-  const setActiveTab = useCallback((nextTab: NavTab) => {
-    setActiveTabState(nextTab);
-    if (typeof window !== 'undefined') {
-      const targetPath = nextTab === 'admin' ? '/admin' : '/';
-      if (window.location.pathname !== targetPath) {
-        window.history.pushState({ tab: nextTab }, '', targetPath);
-      }
+  const pushNavHistory = useCallback((nextTab: NavTab, studentIdOverride?: string) => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    url.pathname = nextTab === 'admin' ? '/admin' : '/';
+    if (nextTab === 'admin' || nextTab === 'copilot') {
+      url.searchParams.delete('tab');
+    } else {
+      url.searchParams.set('tab', nextTab);
+    }
+    if (studentIdOverride) {
+      url.searchParams.set('student', studentIdOverride);
+    } else {
+      url.searchParams.delete('student');
+    }
+    const nextHref = `${url.pathname}${url.search}`;
+    if (`${window.location.pathname}${window.location.search}` !== nextHref) {
+      window.history.pushState({ tab: nextTab, studentId: studentIdOverride ?? null }, '', nextHref);
     }
   }, []);
+
+  const setActiveTab = useCallback(
+    (nextTab: NavTab) => {
+      setActiveTabState(nextTab);
+      pushNavHistory(nextTab);
+    },
+    [pushNavHistory]
+  );
 
   useEffect(() => {
     const onPopState = () => {
       if (window.location.pathname.startsWith('/admin')) {
         setActiveTabState('admin');
+        return;
+      }
+      const params = new URLSearchParams(window.location.search);
+      const tabParam = params.get('tab') as NavTab | null;
+      const studentParam = params.get('student');
+      if (studentParam) {
+        setSelectedStudentId(studentParam);
+      }
+      if (tabParam && tabParam !== 'admin' && VALID_NAV_TABS.has(tabParam)) {
+        setActiveTabState(tabParam);
       } else {
-        setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
+        setActiveTabState('copilot');
       }
     };
     window.addEventListener('popstate', onPopState);
@@ -292,10 +349,12 @@ export default function App() {
     setAuthStatusMessage(null);
     setSessionResolved(!isFirebaseConfigured);
     setDbError(null);
+    setDeepLinkState({ seq: 0 });
     setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
       window.history.replaceState({}, '', '/');
     }
+    clearSearchCache();
     clearSensitiveBrowserStorage();
   }, []);
 
@@ -1043,6 +1102,35 @@ export default function App() {
   const currentNav = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? ALL_NAV_ITEMS[0];
   const activeCounselor =
     COUNSELORS.find((c) => c.name === activeCounselorName) ?? COUNSELORS[0];
+  const handleGlobalSearchNavigate = useCallback(
+    (target: SearchDeepLinkTarget) => {
+      if (target.studentId) {
+        const matched = students.find((s) => s.id === target.studentId);
+        if (matched) {
+          setSelectedStudentId(matched.id);
+        }
+      }
+
+      setDeepLinkState((prev) => ({
+        seq: prev.seq + 1,
+        callId: target.callId,
+        notificationId: target.notificationId,
+        kbCampus: target.kbCampus,
+        adminSection: target.adminSection,
+        adminSearchTerm: target.adminSearchTerm,
+        highlightTerm: target.highlightTerm,
+      }));
+
+      if (target.openNotepad) {
+        setNotepadOpenSignal((n) => n + 1);
+      }
+
+      setActiveTabState(target.tab);
+      pushNavHistory(target.tab, target.studentId);
+    },
+    [students, pushNavHistory]
+  );
+
   const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
 
   const overdueCommitmentsCount = calls.reduce(
@@ -1401,8 +1489,8 @@ export default function App() {
         }`}
       >
         {/* Top Header */}
-        <header className="min-h-[60px] sm:h-[64px] bg-[var(--bg-header)] border-b border-[var(--border-primary)] px-3 sm:px-5 lg:px-6 xl:px-8 flex items-center justify-between gap-2 sm:gap-4 sticky top-0 z-10">
-          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+        <header className="min-h-[60px] sm:h-[64px] bg-[var(--bg-header)] border-b border-[var(--border-primary)] px-3 sm:px-5 lg:px-6 xl:px-8 flex items-center justify-between gap-2 sm:gap-3 lg:gap-4 sticky top-0 z-10">
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0 flex-1 sm:flex-initial">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -1412,10 +1500,10 @@ export default function App() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="flex items-center gap-2 font-mono text-[12px] min-w-0">
-              <span className="text-[var(--text-muted)] hidden md:inline shrink-0">
+              <span className="text-[var(--text-muted)] hidden xl:inline shrink-0">
                 Admissions Workspace
               </span>
-              <span className="text-[var(--text-muted)] hidden md:inline shrink-0" aria-hidden="true">
+              <span className="text-[var(--text-muted)] hidden xl:inline shrink-0" aria-hidden="true">
                 /
               </span>
               <h1 className="font-mono text-[14px] sm:text-[15px] font-bold text-[var(--text-primary)] truncate">
@@ -1424,30 +1512,57 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
-            <ThemeToggle />
-            {activeTab !== 'recording' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('recording')}
-                className="hidden sm:inline-flex ciq-btn-secondary"
-              >
-                <FileAudio className="w-4 h-4 shrink-0" />
-                <span className="hidden md:inline">Upload Recording</span>
-                <span className="md:hidden">Recording</span>
-              </button>
-            )}
-            {activeTab !== 'copilot' && (
-              <button
-                type="button"
-                onClick={() => setActiveTab('copilot')}
-                className="ciq-btn-primary !px-3 sm:!px-4"
-              >
-                <PhoneCall className="w-4 h-4 shrink-0" />
-                <span className="hidden sm:inline">Open Live Co-Pilot</span>
-                <span className="sm:hidden">Co-Pilot</span>
-              </button>
-            )}
+          <div className="flex items-center gap-1.5 sm:gap-2.5 sm:flex-1 sm:justify-end min-w-0 shrink-0 sm:shrink">
+            <GlobalSearch
+              userId={authUser?.uid ?? null}
+              useOfflineDemo={!isFirebaseConfigured || useLocalDemo}
+              offlineDataset={
+                !isFirebaseConfigured || useLocalDemo
+                  ? {
+                      actor: {
+                        role: adminSession?.role ?? 'counselor',
+                        institutionId: adminSession?.institutionId ?? null,
+                        canAccessAdmin:
+                          adminSession?.role === 'super_admin' || adminSession?.role === 'admin',
+                        canViewUsers: false,
+                        canViewInstitutions: false,
+                      },
+                      students,
+                      notes: Object.values(loadDemoNotesMap()),
+                      calls,
+                      notifications: activeNotifications,
+                      knowledgeBase,
+                    }
+                  : undefined
+              }
+              onNavigateTarget={handleGlobalSearchNavigate}
+            />
+
+            <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+              <ThemeToggle />
+              {activeTab !== 'recording' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('recording')}
+                  className="hidden md:inline-flex ciq-btn-secondary"
+                >
+                  <FileAudio className="w-4 h-4 shrink-0" />
+                  <span className="hidden lg:inline">Upload Recording</span>
+                  <span className="lg:hidden">Recording</span>
+                </button>
+              )}
+              {activeTab !== 'copilot' && (
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('copilot')}
+                  className="ciq-btn-primary !px-2.5 sm:!px-3.5"
+                >
+                  <PhoneCall className="w-4 h-4 shrink-0" />
+                  <span className="hidden md:inline">Open Live Co-Pilot</span>
+                  <span className="md:hidden">Co-Pilot</span>
+                </button>
+              )}
+            </div>
           </div>
         </header>
 
@@ -1571,6 +1686,9 @@ export default function App() {
                 setActiveTab('copilot');
               }}
               onToggleCommitmentStatus={handleToggleCommitmentStatus}
+              deepLinkCallId={deepLinkState.callId}
+              deepLinkSeq={deepLinkState.seq}
+              highlightTerm={deepLinkState.highlightTerm}
             />
           )}
 
@@ -1593,6 +1711,8 @@ export default function App() {
               calls={calls}
               knowledgeBase={knowledgeBase}
               onAddKnowledgeItem={handleAddKnowledgeItem}
+              deepLinkCampus={deepLinkState.kbCampus}
+              deepLinkSeq={deepLinkState.seq}
             />
           )}
 
@@ -1607,6 +1727,8 @@ export default function App() {
                   onMarkAsRead={handleMarkNotificationRead}
                   onMarkAllAsRead={handleMarkAllNotificationsRead}
                   onOpenNotificationTarget={handleOpenNotificationTarget}
+                  deepLinkNotificationId={deepLinkState.notificationId}
+                  deepLinkSeq={deepLinkState.seq}
                 />
               )}
 
@@ -1622,6 +1744,9 @@ export default function App() {
                     session={adminSession}
                     onExitAdmin={() => setActiveTab('copilot')}
                     onToast={showToast}
+                    externalSection={deepLinkState.adminSection}
+                    externalSearchTerm={deepLinkState.adminSearchTerm}
+                    deepLinkSeq={deepLinkState.seq}
                   />
                 ) : (
                   <div className="ciq-card p-6 sm:p-8 max-w-lg mx-auto space-y-3 text-center">
@@ -1674,7 +1799,11 @@ export default function App() {
       )}
 
       {/* Persistent Student-Wise Floating Notepad across all tabs */}
-      <FloatingNotepad activeStudent={selectedStudent} userId={authUser?.uid ?? null} />
+      <FloatingNotepad
+        activeStudent={selectedStudent}
+        userId={authUser?.uid ?? null}
+        externalOpenSignal={notepadOpenSignal}
+      />
     </div>
   );
 }

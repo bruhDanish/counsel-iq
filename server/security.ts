@@ -134,6 +134,34 @@ export const adminMutationLimiter = rateLimit({
   message: { error: 'Administrator mutation rate limit exceeded. Please wait before submitting more changes.' },
 });
 
+export const searchEndpointLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 240,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  keyGenerator: userOrIpKey,
+  message: { error: 'Search rate limit exceeded. Please pause briefly before searching again.' },
+});
+
+export const searchCategorySchema = z.enum([
+  'students',
+  'notes',
+  'calls',
+  'tasks',
+  'deadlines',
+  'navigation',
+  'resources',
+]);
+
+export const searchQuerySchema = z
+  .object({
+    q: z.string().trim().min(1).max(120),
+    category: searchCategorySchema.optional(),
+    limit: z.coerce.number().int().min(1).max(50).default(24),
+    offset: z.coerce.number().int().min(0).max(500).default(0),
+  })
+  .strict();
+
 // =============================================================================
 // Input Validation Schemas (Strict — rejects unexpected fields)
 // =============================================================================

@@ -89,6 +89,9 @@ interface AdminDashboardViewProps {
   session: AuthSessionInfo;
   onExitAdmin: () => void;
   onToast: (msg: string) => void;
+  externalSection?: AdminSection;
+  externalSearchTerm?: string;
+  deepLinkSeq?: number;
 }
 
 const PAGE_SIZE = 10;
@@ -97,6 +100,9 @@ export default function AdminDashboardView({
   session,
   onExitAdmin,
   onToast,
+  externalSection,
+  externalSearchTerm,
+  deepLinkSeq,
 }: AdminDashboardViewProps) {
   const can = useCallback(
     (perm: AdminPermission) =>
@@ -153,6 +159,16 @@ export default function AdminDashboardView({
 
   // User Directory filters, sorting & pagination
   const [searchQuery, setSearchQuery] = useState('');
+
+  useEffect(() => {
+    if (!deepLinkSeq) return;
+    if (externalSection && visibleTabs.some((t) => t.id === externalSection)) {
+      setSection(externalSection);
+    }
+    if (externalSearchTerm !== undefined) {
+      setSearchQuery(externalSearchTerm);
+    }
+  }, [deepLinkSeq, externalSection, externalSearchTerm, visibleTabs]);
   const [roleFilter, setRoleFilter] = useState<'all' | PlatformRole>('all');
   const [instFilter, setInstFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'disabled' | 'deleted'>('all');
