@@ -54,6 +54,7 @@ import {
   LIVE_DEMO_SCENARIOS,
   MANDATORY_CHECKLIST,
 } from './data/seedData';
+import { LiveCopilotProvider, useLiveCopilot } from './contexts/LiveCopilotContext';
 import LiveCopilotView from './components/LiveCopilotView';
 import RecordingAnalyzerView from './components/RecordingAnalyzerView';
 import StudentDirectoryView from './components/StudentDirectoryView';
@@ -73,6 +74,7 @@ import {
   type AuthFlowState,
 } from './components/AuthStatusScreens';
 import { diagAuth } from './utils/authDiagnostics';
+import { computeUserInitials, resolveAuthenticatedIdentity } from './utils/userIdentity';
 import FloatingNotepad, { loadDemoNotesMap } from './components/FloatingNotepad';
 import GlobalSearch from './components/GlobalSearch';
 import ThemeToggle from './components/ThemeToggle';
@@ -183,6 +185,19 @@ const ADMIN_NAV_ITEM = {
 };
 
 const ALL_NAV_ITEMS = [...NAV_GROUPS.flatMap((g) => g.items), ADMIN_NAV_ITEM];
+
+function SidebarLiveDot() {
+  const { isCallActive } = useLiveCopilot();
+  if (!isCallActive) return null;
+  return (
+    <span
+      className="w-2 h-2 rounded-full animate-pulse shrink-0"
+      style={{ backgroundColor: 'var(--status-danger-text)' }}
+      title="Live Co-Pilot session active"
+      aria-label="Live Co-Pilot session active"
+    />
+  );
+}
 
 const VALID_NAV_TABS = new Set<NavTab>([
   'copilot',
@@ -332,8 +347,39 @@ export default function App() {
   const [selectedStudentId, setSelectedStudentId] = useState<string>(() =>
     isFirebaseConfigured ? '' : INITIAL_STUDENTS[0].id
   );
-  const [activeCounselorName, setActiveCounselorName] = useState<string>(COUNSELORS[0].name);
+  const [activeCounselorName, setActiveCounselorName] = useState<string>(() =>
+    isFirebaseConfigured ? '' : COUNSELORS[0].name
+  );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+
+  const profileIdentity = useMemo(
+    () =>
+      resolveAuthenticatedIdentity({
+        firebaseUser: authUser,
+        sessionInfo: adminSession,
+        sessionResolved,
+        authLoading,
+      }),
+    [authUser, adminSession, sessionResolved, authLoading]
+  );
+
+  const resolvedCounselorName = authUser ? profileIdentity.displayName : activeCounselorName || COUNSELORS[0].name;
+
+  const demoCounselor = useMemo(() => {
+    const found = COUNSELORS.find((c) => c.name === activeCounselorName);
+    if (found) return found;
+    if (activeCounselorName.trim()) {
+      return {
+        name: activeCounselorName,
+        initials: computeUserInitials(activeCounselorName),
+        role: 'Admissions Counselor',
+        campus: 'Pune' as const,
+        avatarBg:
+          'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
+      };
+    }
+    return COUNSELORS[0];
+  }, [activeCounselorName]);
 
   const clearWorkspaceState = useCallback(() => {
     setStudents([]);
@@ -342,6 +388,7 @@ export default function App() {
     setStoredNotifications([]);
     setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
     setSelectedStudentId('');
+    setActiveCounselorName(isFirebaseConfigured ? '' : COUNSELORS[0].name);
     setDbInitialized(false);
     setWorkspaceLoaded(false);
     setNotificationsLoaded(false);
@@ -395,7 +442,7 @@ export default function App() {
       }
       setAuthFlowState('loading_profile');
       setAuthStatusMessage(null);
-      setActiveCounselorName(firebaseUser.displayName || firebaseUser.email || COUNSELORS[0].name);
+      setActiveCounselorName(firebaseUser.displayName?.trim() || firebaseUser.email?.trim() || '');
     });
     return () => unsub();
   }, [clearWorkspaceState]);
@@ -1129,8 +1176,6 @@ export default function App() {
   }
 
   const currentNav = ALL_NAV_ITEMS.find((n) => n.id === activeTab) ?? ALL_NAV_ITEMS[0];
-  const activeCounselor =
-    COUNSELORS.find((c) => c.name === activeCounselorName) ?? COUNSELORS[0];
 
   const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
 
@@ -1207,6 +1252,7 @@ export default function App() {
                           {overdueCommitmentsCount}
                         </span>
                       )}
+                      {!isCompact && item.id === 'copilot' && <SidebarLiveDot />}
                       {!isCompact && item.id === 'notifications' && unreadBadgeLabel && (
                         <span
                           aria-label={`${unreadNotificationsCount} unread notifications`}
@@ -1331,39 +1377,60 @@ export default function App() {
               </div>
             ))}
 
-          <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
-            <span
-              title={`${activeCounselor.name} (${activeCounselor.campus})`}
-              className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${activeCounselor.avatarBg}`}
-            >
-              {activeCounselor.initials}
-            </span>
-            {!isCompact && (
-              <div className="min-w-0 flex-1">
-                <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
-                  Active counselor
-                </label>
-                <select
-                  id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
-                  value={activeCounselorName}
-                  onChange={(e) => setActiveCounselorName(e.target.value)}
-                  className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
-                >
-                  {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
-                    <option value={activeCounselorName}>{activeCounselorName}</option>
-                  )}
-                  {COUNSELORS.map((c) => (
-                    <option key={c.name} value={c.name}>
-                      {c.name}
-                    </option>
-                  ))}
-                </select>
-                <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                  {activeCounselor.role} · {activeCounselor.campus}
+          {authUser ? (
+            <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
+              <span
+                title={profileIdentity.email ? `${profileIdentity.displayName} (${profileIdentity.email})` : profileIdentity.displayName}
+                className="w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
+              >
+                {profileIdentity.initials}
+              </span>
+              {!isCompact && (
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
+                    {profileIdentity.displayName}
+                  </div>
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {profileIdentity.subtitle}
+                  </div>
                 </div>
-              </div>
-            )}
-          </div>
+              )}
+            </div>
+          ) : (
+            <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
+              <span
+                title={`${demoCounselor.name} (${demoCounselor.campus})`}
+                className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${demoCounselor.avatarBg}`}
+              >
+                {demoCounselor.initials}
+              </span>
+              {!isCompact && (
+                <div className="min-w-0 flex-1">
+                  <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
+                    Active counselor
+                  </label>
+                  <select
+                    id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
+                    value={activeCounselorName}
+                    onChange={(e) => setActiveCounselorName(e.target.value)}
+                    className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
+                  >
+                    {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
+                      <option value={activeCounselorName}>{activeCounselorName}</option>
+                    )}
+                    {COUNSELORS.map((c) => (
+                      <option key={c.name} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                    {demoCounselor.role} · {demoCounselor.campus}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
 
           <div className={`flex ${isCompact ? 'flex-col items-center gap-1.5' : 'items-center gap-2'}`}>
             <button
@@ -1406,6 +1473,21 @@ export default function App() {
   };
 
   return (
+    <LiveCopilotProvider
+      userId={authUser?.uid ?? null}
+      students={students}
+      selectedStudentId={selectedStudentId}
+      onSelectStudent={setSelectedStudentId}
+      counselorName={resolvedCounselorName}
+      knowledgeBase={knowledgeBase}
+      checklist={MANDATORY_CHECKLIST}
+      scenarios={LIVE_DEMO_SCENARIOS}
+      onViewStudentProfile={(studentId) => {
+        setSelectedStudentId(studentId);
+        setActiveTab('students');
+      }}
+      onSaveCallAnalysis={handleSaveCallAnalysis}
+    >
     <div
       ref={dashboardRef}
       className="min-h-[100dvh] bg-[var(--bg-main)] text-[var(--text-primary)] flex"
@@ -1642,29 +1724,14 @@ export default function App() {
             )
           ) : (
             <>
-              {activeTab === 'copilot' && (
-            <LiveCopilotView
-              students={students}
-              selectedStudentId={selectedStudentId}
-              onSelectStudent={setSelectedStudentId}
-              counselorName={activeCounselorName}
-              knowledgeBase={knowledgeBase}
-              checklist={MANDATORY_CHECKLIST}
-              scenarios={LIVE_DEMO_SCENARIOS}
-              onViewStudentProfile={(studentId) => {
-                setSelectedStudentId(studentId);
-                setActiveTab('students');
-              }}
-              onSaveCallAnalysis={handleSaveCallAnalysis}
-            />
-          )}
+              {activeTab === 'copilot' && <LiveCopilotView />}
 
           {activeTab === 'recording' && (
             <RecordingAnalyzerView
               students={students}
               selectedStudentId={selectedStudentId}
               onSelectStudent={setSelectedStudentId}
-              counselorName={activeCounselorName}
+              counselorName={resolvedCounselorName}
               knowledgeBase={knowledgeBase}
               onViewStudentProfile={(studentId) => {
                 setSelectedStudentId(studentId);
@@ -1804,7 +1871,9 @@ export default function App() {
         activeStudent={selectedStudent}
         userId={authUser?.uid ?? null}
         externalOpenSignal={notepadOpenSignal}
+        isMobileDrawerOpen={mobileMenuOpen}
       />
     </div>
+    </LiveCopilotProvider>
   );
 }

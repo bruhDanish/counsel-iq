@@ -21,14 +21,15 @@ import {
   INITIAL_KNOWLEDGE_BASE,
   INITIAL_STUDENTS,
 } from '../data/seedData';
-import type {
-  AppNotification,
-  CallRecord,
-  CommitmentItem,
-  KnowledgeBaseItem,
-  NotificationSettings,
-  StudentNote,
-  StudentProfile,
+import {
+  normalizeCampus,
+  type AppNotification,
+  type CallRecord,
+  type CommitmentItem,
+  type KnowledgeBaseItem,
+  type NotificationSettings,
+  type StudentNote,
+  type StudentProfile,
 } from '../types';
 
 function userDocRef(uid: string) {
@@ -80,6 +81,44 @@ async function seedInitialCollections(uid: string): Promise<void> {
   await batch.commit();
 }
 
+function resolveMigratedCampusForRecord(id: string, rawCampus: unknown): ReturnType<typeof normalizeCampus> {
+  if (rawCampus === 'Delhi NCR') {
+    if (id === 'STU-105' || id === 'CALL-504' || id === 'KB-06') return 'Lucknow';
+    return 'Noida';
+  }
+  return normalizeCampus(rawCampus);
+}
+
+/**
+ * Safely migrates any legacy 'Delhi NCR' workspace records to approved centres
+ * ('Lucknow' for STU-105/CALL-504/KB-06, 'Noida' otherwise) without altering or deleting any other fields.
+ */
+async function migrateLegacyCampusesInWorkspace(uid: string): Promise<void> {
+  if (!db) return;
+  const targets: Array<{ col: 'students' | 'calls' | 'knowledgeBase' }> = [
+    { col: 'students' },
+    { col: 'calls' },
+    { col: 'knowledgeBase' },
+  ];
+  const batch = writeBatch(db);
+  let updates = 0;
+
+  for (const { col } of targets) {
+    const snap = await getDocs(userSubcollection(uid, col));
+    for (const d of snap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      if (data.campus === 'Delhi NCR') {
+        batch.update(d.ref, { campus: resolveMigratedCampusForRecord(d.id, data.campus) });
+        updates += 1;
+      }
+    }
+  }
+
+  if (updates > 0) {
+    await batch.commit();
+  }
+}
+
 /**
  * Initiates the authenticated user's Cloud Firestore workspace:
  * creates/updates their user profile document and seeds starter collections on first login.
@@ -110,6 +149,8 @@ export async function initializeUserDatabase(user: User): Promise<void> {
   const existingSnap = await getDocs(query(userSubcollection(user.uid, 'students'), limit(1)));
   if (existingSnap.empty) {
     await seedInitialCollections(user.uid);
+  } else {
+    await migrateLegacyCampusesInWorkspace(user.uid).catch(() => {});
   }
 }
 
@@ -127,7 +168,10 @@ export function subscribeToUserWorkspace(
   const unsubStudents = onSnapshot(
     userSubcollection(uid, 'students'),
     (snap) => {
-      const rows = snap.docs.map((d) => d.data() as StudentProfile);
+      const rows = snap.docs.map((d) => {
+        const s = d.data() as StudentProfile;
+        return { ...s, campus: resolveMigratedCampusForRecord(d.id, s.campus) };
+      });
       callbacks.onStudents(rows);
     },
     (err) => callbacks.onError?.(err)
@@ -137,7 +181,10 @@ export function subscribeToUserWorkspace(
     userSubcollection(uid, 'calls'),
     (snap) => {
       const rows = snap.docs
-        .map((d) => d.data() as CallRecord)
+        .map((d) => {
+          const c = d.data() as CallRecord;
+          return { ...c, campus: resolveMigratedCampusForRecord(d.id, c.campus) };
+        })
         .sort((a, b) => b.date.localeCompare(a.date));
       callbacks.onCalls(rows);
     },
@@ -148,7 +195,16 @@ export function subscribeToUserWorkspace(
     userSubcollection(uid, 'knowledgeBase'),
     (snap) => {
       const rows = snap.docs
-        .map((d) => d.data() as KnowledgeBaseItem)
+        .map((d) => {
+          const item = d.data() as KnowledgeBaseItem;
+          return {
+            ...item,
+            campus:
+              item.campus === 'All Campuses'
+                ? ('All Campuses' as const)
+                : resolveMigratedCampusForRecord(d.id, item.campus),
+          };
+        })
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
       callbacks.onKnowledgeBase(rows);
     },
@@ -164,7 +220,8 @@ export function subscribeToUserWorkspace(
 
 export async function saveStudentToDb(uid: string, student: StudentProfile): Promise<void> {
   if (!db) return;
-  await setDoc(doc(db, 'users', uid, 'students', student.id), student);
+  const normalized: StudentProfile = { ...student, campus: normalizeCampus(student.campus) };
+  await setDoc(doc(db, 'users', uid, 'students', normalized.id), normalized);
 }
 
 export async function saveCallAnalysisToDb(
@@ -173,9 +230,14 @@ export async function saveCallAnalysisToDb(
   updatedStudent: StudentProfile
 ): Promise<void> {
   if (!db) return;
+  const normalizedCall: CallRecord = { ...newCall, campus: normalizeCampus(newCall.campus) };
+  const normalizedStudent: StudentProfile = {
+    ...updatedStudent,
+    campus: normalizeCampus(updatedStudent.campus),
+  };
   const batch = writeBatch(db);
-  batch.set(doc(db, 'users', uid, 'calls', newCall.id), newCall);
-  batch.set(doc(db, 'users', uid, 'students', updatedStudent.id), updatedStudent, { merge: true });
+  batch.set(doc(db, 'users', uid, 'calls', normalizedCall.id), normalizedCall);
+  batch.set(doc(db, 'users', uid, 'students', normalizedStudent.id), normalizedStudent, { merge: true });
   await batch.commit();
 }
 
@@ -190,7 +252,11 @@ export async function updateCallCommitmentsInDb(
 
 export async function saveKnowledgeItemToDb(uid: string, item: KnowledgeBaseItem): Promise<void> {
   if (!db) return;
-  await setDoc(doc(db, 'users', uid, 'knowledgeBase', item.id), item);
+  const normalizedItem: KnowledgeBaseItem = {
+    ...item,
+    campus: item.campus === 'All Campuses' ? 'All Campuses' : normalizeCampus(item.campus),
+  };
+  await setDoc(doc(db, 'users', uid, 'knowledgeBase', normalizedItem.id), normalizedItem);
 }
 
 export async function resetWorkspaceInDb(uid: string): Promise<void> {

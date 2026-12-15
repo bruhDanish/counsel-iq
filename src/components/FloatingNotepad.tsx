@@ -31,6 +31,7 @@ interface FloatingNotepadProps {
   activeStudent?: StudentProfile | null;
   userId?: string | null;
   externalOpenSignal?: number;
+  isMobileDrawerOpen?: boolean;
 }
 
 function getSessionDraftKey(userId: string, studentId: string): string {
@@ -116,6 +117,7 @@ export default function FloatingNotepad({
   activeStudent,
   userId,
   externalOpenSignal,
+  isMobileDrawerOpen = false,
 }: FloatingNotepadProps) {
   const studentId = activeStudent?.id ?? '';
 
@@ -160,6 +162,15 @@ export default function FloatingNotepad({
 
   const [copied, setCopied] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [panelSize, setPanelSize] = useState<{ width: number; height: number }>({
+    width: 360,
+    height: 360,
+  });
+  const [viewport, setViewport] = useState<{ width: number; height: number }>(() =>
+    typeof window !== 'undefined'
+      ? { width: window.innerWidth, height: window.innerHeight }
+      : { width: 1280, height: 800 }
+  );
   const [isMobileSheet, setIsMobileSheet] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
@@ -391,18 +402,35 @@ export default function FloatingNotepad({
     }
   }, [position]);
 
+  // Track viewport and active container size passively for visual clamping ONLY
+  // (never mutate saved `position` when toggling open/closed, switching tabs, or changing themes)
   useEffect(() => {
-    const syncBounds = () => {
-      const el = containerRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      setPosition((prev) => (prev ? clampToViewport(prev, rect.width, rect.height) : prev));
+    const syncViewport = () => {
+      setViewport({ width: window.innerWidth, height: window.innerHeight });
     };
+    window.addEventListener('resize', syncViewport);
+    return () => window.removeEventListener('resize', syncViewport);
+  }, []);
 
-    syncBounds();
-    window.addEventListener('resize', syncBounds);
-    return () => window.removeEventListener('resize', syncBounds);
-  }, [isOpen]);
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        setPanelSize((prev) =>
+          Math.abs(prev.width - rect.width) > 1 || Math.abs(prev.height - rect.height) > 1
+            ? { width: rect.width, height: rect.height }
+            : prev
+        );
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [isOpen, isMobileDrawerOpen]);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -415,7 +443,9 @@ export default function FloatingNotepad({
       if (Math.hypot(dx, dy) > 4) {
         drag.moved = true;
       }
-      setPosition(clampToViewport({ x: drag.startX + dx, y: drag.startY + dy }, drag.width, drag.height));
+      if (drag.moved) {
+        setPosition(clampToViewport({ x: drag.startX + dx, y: drag.startY + dy }, drag.width, drag.height));
+      }
     };
 
     const handlePointerUp = () => {
@@ -496,20 +526,48 @@ export default function FloatingNotepad({
     }
   };
 
+  const handleResetPosition = () => {
+    setPosition(null);
+    try {
+      localStorage.removeItem(NOTEPAD_POS_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors
+    }
+  };
+
+  // Visual clamping only: keeps the floating box onscreen at any size while preserving `position` untouched
+  const renderedPosition = position
+    ? {
+        x: Math.min(
+          Math.max(VIEWPORT_MARGIN, position.x),
+          Math.max(VIEWPORT_MARGIN, viewport.width - panelSize.width - VIEWPORT_MARGIN)
+        ),
+        y: Math.min(
+          Math.max(VIEWPORT_MARGIN, position.y),
+          Math.max(VIEWPORT_MARGIN, viewport.height - panelSize.height - VIEWPORT_MARGIN)
+        ),
+      }
+    : null;
+
   const positionStyle = isMobileSheet
     ? undefined
-    : position
-      ? { left: `${position.x}px`, top: `${position.y}px` }
+    : renderedPosition
+      ? { left: `${renderedPosition.x}px`, top: `${renderedPosition.y}px` }
       : { right: '20px', bottom: '20px' };
 
   const savedTimeText = formatSavedTime(lastSavedAt);
+
+  // Hide notepad automatically while mobile drawer is open so it never overlaps logout/navigation controls
+  if (isMobileDrawerOpen) {
+    return null;
+  }
 
   if (!isOpen) {
     return (
       <div
         ref={containerRef}
-        style={position && !isMobileSheet ? positionStyle : { right: '16px', bottom: '16px' }}
-        className="fixed z-40"
+        style={renderedPosition && !isMobileSheet ? positionStyle : { right: '16px', bottom: '16px' }}
+        className="fixed z-30"
       >
         <button
           type="button"
@@ -554,8 +612,8 @@ export default function FloatingNotepad({
       aria-label="Student-wise floating notepad"
       className={
         isMobileSheet
-          ? 'fixed inset-x-0 bottom-0 z-40 w-full max-h-[82dvh] ciq-card-elevated !rounded-t-[14px] !rounded-b-none overflow-hidden flex flex-col'
-          : 'fixed z-40 w-[min(420px,calc(100vw-2rem))] lg:w-[360px] ciq-card-elevated overflow-hidden flex flex-col'
+          ? 'fixed inset-x-0 bottom-0 z-30 w-full max-h-[82dvh] ciq-card-elevated !rounded-t-[14px] !rounded-b-none overflow-hidden flex flex-col'
+          : 'fixed z-30 w-[min(420px,calc(100vw-2rem))] lg:w-[360px] ciq-card-elevated overflow-hidden flex flex-col'
       }
     >
       {/* Top Drag Header */}
@@ -574,6 +632,17 @@ export default function FloatingNotepad({
           </span>
         </div>
         <div className="flex items-center gap-1 shrink-0" onPointerDown={(e) => e.stopPropagation()}>
+          {!isMobileSheet && position !== null && (
+            <button
+              type="button"
+              onClick={handleResetPosition}
+              title="Reset notepad position"
+              aria-label="Reset notepad position"
+              className="ciq-btn-ghost !min-h-[28px] !px-1.5"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleCopy()}

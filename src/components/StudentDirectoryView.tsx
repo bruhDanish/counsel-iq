@@ -14,13 +14,14 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import type {
-  CallRecord,
-  Campus,
-  CounselorProfile,
-  LeadTemperature,
-  StudentProfile,
-  UnifiedFollowupPlan,
+import {
+  APPROVED_CAMPUSES,
+  type CallRecord,
+  type Campus,
+  type CounselorProfile,
+  type LeadTemperature,
+  type StudentProfile,
+  type UnifiedFollowupPlan,
 } from '../types';
 import { generateUnifiedFollowupPlan } from '../services/api';
 
@@ -271,9 +272,11 @@ export default function StudentDirectoryView({
             className="ciq-select flex-1 sm:flex-initial min-w-0"
           >
             <option value="All">All Campuses</option>
-            <option value="Pune">Pune Campus</option>
-            <option value="Bengaluru">Bengaluru Campus</option>
-            <option value="Delhi NCR">Delhi NCR Campus</option>
+            {APPROVED_CAMPUSES.map((c) => (
+              <option key={c} value={c}>
+                {c} Campus
+              </option>
+            ))}
           </select>
 
           <button
@@ -411,9 +414,11 @@ export default function StudentDirectoryView({
                     onChange={(e) => setFormCampus(e.target.value as Campus)}
                     className="ciq-select w-full"
                   >
-                    <option value="Pune">Pune</option>
-                    <option value="Bengaluru">Bengaluru</option>
-                    <option value="Delhi NCR">Delhi NCR</option>
+                    {APPROVED_CAMPUSES.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
                   </select>
                 </div>
                 <div>

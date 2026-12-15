@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { AlertTriangle, Check, Clock, ArrowUpRight } from 'lucide-react';
 import type { CallRecord, CounselorProfile, StudentProfile } from '../types';
+import { computeUserInitials } from '../utils/userIdentity';
 
 interface SuccessRadarViewProps {
   students: StudentProfile[];
@@ -60,7 +61,26 @@ export default function SuccessRadarView({
   );
 
   const counselorStats = useMemo(() => {
-    return counselors.map((c) => {
+    const knownNames = new Set(counselors.map((c) => c.name));
+    const extraNames = Array.from(
+      new Set(calls.map((c) => c.counselorName).filter((n) => n && !knownNames.has(n)))
+    );
+    const allProfiles: CounselorProfile[] = [
+      ...counselors,
+      ...extraNames.map((name) => {
+        const matchingCall = calls.find((c) => c.counselorName === name);
+        return {
+          name,
+          initials: computeUserInitials(name),
+          role: 'Admissions Counselor',
+          campus: matchingCall?.campus ?? 'Pune',
+          avatarBg:
+            'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
+        };
+      }),
+    ];
+
+    return allProfiles.map((c) => {
       const myCalls = calls.filter((call) => call.counselorName === c.name);
       const count = myCalls.length;
       const avgTalk = count

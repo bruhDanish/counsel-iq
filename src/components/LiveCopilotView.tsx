@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, type FormEvent } from 'react';
 import {
   AlertTriangle,
   BookOpen,
   Check,
   CheckSquare,
+  Info,
   Loader2,
   Mic,
   MicOff,
@@ -18,463 +19,75 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type {
-  CallAnalysisResult,
-  ChecklistItem,
-  DemoScenario,
-  KnowledgeBaseItem,
-  LiveAssistResponse,
-  StudentProfile,
-  TranscriptTurn,
-} from '../types';
-import { analyzeCallTranscript, fetchLiveAssist, transcribeAudioFile } from '../services/api';
-import { adaptAnalysisForStudent } from '../utils/analysisNameAdapter';
+import { formatCopilotClock, useLiveCopilot } from '../contexts/LiveCopilotContext';
 import AnalysisReviewCard from './AnalysisReviewCard';
 
-interface LiveCopilotViewProps {
-  students: StudentProfile[];
-  selectedStudentId: string;
-  onSelectStudent: (studentId: string) => void;
-  counselorName: string;
-  knowledgeBase: KnowledgeBaseItem[];
-  checklist: ChecklistItem[];
-  scenarios: DemoScenario[];
-  onViewStudentProfile?: (studentId: string) => void;
-  onSaveCallAnalysis: (params: {
-    studentId: string;
-    transcript: string;
-    durationSec: number;
-    source: 'Live Co-Pilot' | 'Uploaded Recording';
-    analysis: CallAnalysisResult;
-    checklistCoveredCount: number;
-  }) => void;
-}
-
-function formatClock(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
-function blobToBase64(blob: Blob): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(blob);
-  });
-}
-
-export default function LiveCopilotView({
-  students,
-  selectedStudentId,
-  onSelectStudent,
-  counselorName,
-  knowledgeBase,
-  checklist,
-  scenarios,
-  onViewStudentProfile,
-  onSaveCallAnalysis,
-}: LiveCopilotViewProps) {
-  const [captureMode, setCaptureMode] = useState<'demo' | 'mic'>('demo');
-  const [compactPanel, setCompactPanel] = useState(false);
-  const [mobilePaneTab, setMobilePaneTab] = useState<'both' | 'transcript' | 'assist'>('both');
-  const [selectedScenarioId, setSelectedScenarioId] = useState(scenarios[0]?.id ?? '');
-
-  // Call session state
-  const [isCallActive, setIsCallActive] = useState(false);
-  const [isDemoPaused, setIsDemoPaused] = useState(false);
-  const [elapsedSec, setElapsedSec] = useState(0);
-  const [turns, setTurns] = useState<TranscriptTurn[]>([]);
-  const [demoTurnIndex, setDemoTurnIndex] = useState(0);
-
-  // Manual live turn injection (for testing any question live)
-  const [manualSpeaker, setManualSpeaker] = useState<'Counselor' | 'Student' | 'Parent'>('Student');
-  const [manualInput, setManualInput] = useState('');
-
-  // Live microphone recorder state
-  const [isMicRecording, setIsMicRecording] = useState(false);
-  const [isTranscribingMic, setIsTranscribingMic] = useState(false);
-  const [micLevels, setMicLevels] = useState<number[]>([8, 12, 16, 10, 14, 18, 12, 9, 15, 11]);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const mediaChunksRef = useRef<Blob[]>([]);
-  const mediaStreamRef = useRef<MediaStream | null>(null);
-  const analyserIntervalRef = useRef<number | null>(null);
-
-  // Live Gemini Co-Pilot state
-  const [liveAssist, setLiveAssist] = useState<LiveAssistResponse | null>(null);
-  const [isAssistLoading, setIsAssistLoading] = useState(false);
-  const [manualCheckedIds, setManualCheckedIds] = useState<string[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Post-call analysis state
-  const [isAnalyzingCall, setIsAnalyzingCall] = useState(false);
-  const [isUpdatingForStudent, setIsUpdatingForStudent] = useState(false);
-  const [isAnalysisPaused, setIsAnalysisPaused] = useState(false);
-  const [postAnalysis, setPostAnalysis] = useState<CallAnalysisResult | null>(null);
-  const [analysisSaved, setAnalysisSaved] = useState(false);
-  const analyzeAbortRef = useRef<AbortController | null>(null);
-  const analyzeActionRef = useRef<'pause' | 'cancel' | null>(null);
+export default function LiveCopilotView() {
+  const {
+    students,
+    selectedStudent,
+    activeScenario,
+    knowledgeBase,
+    checklist,
+    scenarios,
+    captureMode,
+    setCaptureMode,
+    compactPanel,
+    setCompactPanel,
+    mobilePaneTab,
+    setMobilePaneTab,
+    isCallActive,
+    isDemoPlaying,
+    isDemoPaused,
+    elapsedSec,
+    turns,
+    manualSpeaker,
+    setManualSpeaker,
+    manualInput,
+    setManualInput,
+    isMicRecording,
+    isTranscribingMic,
+    micLevels,
+    micInterruptedNotice,
+    dismissMicInterruptedNotice,
+    liveAssist,
+    isAssistLoading,
+    coveredChecklistSet,
+    toggleChecklistManual,
+    errorMsg,
+    clearError,
+    isAnalyzingCall,
+    isUpdatingForStudent,
+    isAnalysisPaused,
+    postAnalysis,
+    analysisSaved,
+    selectStudentForCopilot,
+    startDemoCall,
+    toggleDemoPause,
+    endCallSession,
+    startMicRecording,
+    stopMicRecording,
+    submitRagChatTurn,
+    refreshLiveAssist,
+    endCallAndAnalyze,
+    pauseCallAnalysis,
+    cancelCallAnalysis,
+    changePostAnalysisStudent,
+    savePostAnalysis,
+    discardPostAnalysis,
+    viewStudentProfile,
+  } = useLiveCopilot();
 
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
-  const lastAssistedCountRef = useRef(0);
-  const turnsRef = useRef<TranscriptTurn[]>(turns);
-  const elapsedSecRef = useRef(elapsedSec);
-  turnsRef.current = turns;
-  elapsedSecRef.current = elapsedSec;
 
-  const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
-  const activeScenario = scenarios.find((sc) => sc.id === selectedScenarioId) ?? scenarios[0];
-
-  // Auto-scroll live transcript
+  // Auto-scroll live transcript when turns arrive or returning to Co-Pilot view
   useEffect(() => {
     transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [turns.length]);
 
-  // Call clock timer
-  useEffect(() => {
-    if (!isCallActive || isDemoPaused) return;
-    const id = window.setInterval(() => {
-      setElapsedSec((prev) => prev + 1);
-    }, 1000);
-    return () => window.clearInterval(id);
-  }, [isCallActive, isDemoPaused]);
-
-  // Stream demo scenario turns every 3.4s while active
-  useEffect(() => {
-    if (!isCallActive || captureMode !== 'demo' || isDemoPaused || !activeScenario) return;
-    if (demoTurnIndex >= activeScenario.turns.length) return;
-
-    const delay = demoTurnIndex === 0 ? 450 : 3400;
-    const timer = window.setTimeout(() => {
-      const next = activeScenario.turns[demoTurnIndex];
-      const newTurn: TranscriptTurn = {
-        id: `turn-${Date.now()}-${demoTurnIndex}`,
-        speaker: next.speaker,
-        channel: next.speaker === 'Counselor' ? 'Mic (Ch 1)' : 'Loopback (Ch 2)',
-        timestamp: formatClock(elapsedSec),
-        text: next.text,
-      };
-      setTurns((prev) => [...prev, newTurn]);
-      setDemoTurnIndex((i) => i + 1);
-    }, delay);
-
-    return () => window.clearTimeout(timer);
-  }, [isCallActive, captureMode, isDemoPaused, demoTurnIndex, activeScenario, elapsedSec]);
-
-  // Trigger real Gemini /api/live-assist whenever turns reach 2, 4, 6, 8...
-  const runLiveAssist = async (currentTurns: TranscriptTurn[]) => {
-    if (currentTurns.length === 0) return;
-    setIsAssistLoading(true);
-    setErrorMsg(null);
-    try {
-      const result = await fetchLiveAssist({
-        transcriptLines: currentTurns.map((t) => ({ speaker: t.speaker, text: t.text })),
-        knowledgeBase,
-        checklistItems: checklist,
-        studentContext: selectedStudent,
-      });
-      setLiveAssist(result);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to run live co-pilot assist.');
-    } finally {
-      setIsAssistLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!isCallActive || turns.length === 0) return;
-    const shouldTrigger =
-      turns.length !== lastAssistedCountRef.current &&
-      (turns.length === 2 || turns.length === 3 || turns.length % 2 === 0);
-
-    if (shouldTrigger) {
-      lastAssistedCountRef.current = turns.length;
-      void runLiveAssist(turns);
-    }
-  }, [turns, isCallActive]);
-
-  // Cleanup microphone streams on unmount
-  useEffect(() => {
-    return () => {
-      if (analyserIntervalRef.current) window.clearInterval(analyserIntervalRef.current);
-      mediaStreamRef.current?.getTracks().forEach((t) => t.stop());
-    };
-  }, []);
-
-  const handleScenarioChange = (scenarioId: string) => {
-    setSelectedScenarioId(scenarioId);
-    const scen = scenarios.find((s) => s.id === scenarioId);
-    if (scen) {
-      onSelectStudent(scen.studentId);
-    }
-  };
-
-  const handleStartCall = () => {
-    setErrorMsg(null);
-    setPostAnalysis(null);
-    setAnalysisSaved(false);
-    setLiveAssist(null);
-    setManualCheckedIds([]);
-    setTurns([]);
-    setDemoTurnIndex(0);
-    setElapsedSec(0);
-    lastAssistedCountRef.current = 0;
-    setIsDemoPaused(false);
-    setIsCallActive(true);
-  };
-
-  const handleStartMicRecording = async () => {
-    setErrorMsg(null);
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      mediaStreamRef.current = stream;
-
-      const audioCtx = new AudioContext();
-      const source = audioCtx.createMediaStreamSource(stream);
-      const analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 32;
-      source.connect(analyser);
-      const dataArr = new Uint8Array(analyser.frequencyBinCount);
-
-      analyserIntervalRef.current = window.setInterval(() => {
-        analyser.getByteFrequencyData(dataArr);
-        const bars = Array.from({ length: 10 }, (_, idx) => {
-          const val = dataArr[idx] ?? 0;
-          return Math.max(6, Math.min(34, Math.round((val / 255) * 34)));
-        });
-        setMicLevels(bars);
-      }, 110);
-
-      const supportedMime =
-        ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4'].find((m) =>
-          MediaRecorder.isTypeSupported(m)
-        ) || '';
-      const recorder = supportedMime
-        ? new MediaRecorder(stream, { mimeType: supportedMime })
-        : new MediaRecorder(stream);
-      mediaChunksRef.current = [];
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) mediaChunksRef.current.push(e.data);
-      };
-      recorder.onstop = async () => {
-        if (analyserIntervalRef.current) {
-          window.clearInterval(analyserIntervalRef.current);
-          analyserIntervalRef.current = null;
-        }
-        stream.getTracks().forEach((t) => t.stop());
-        void audioCtx.close().catch(() => {});
-        setIsMicRecording(false);
-
-        const rawMime = recorder.mimeType || supportedMime || 'audio/webm';
-        const cleanMime = rawMime.split(';')[0].trim() || 'audio/webm';
-        const blob = new Blob(mediaChunksRef.current, { type: rawMime || cleanMime });
-        if (blob.size < 500) {
-          setErrorMsg('Recorded audio segment was too short. Please speak for at least 1 second before stopping.');
-          return;
-        }
-
-        setIsTranscribingMic(true);
-        try {
-          const base64Audio = await blobToBase64(blob);
-          const { transcript } = await transcribeAudioFile({
-            mimeType: cleanMime,
-            base64Audio,
-            studentContext: selectedStudent,
-            counselorName,
-            knowledgeBase,
-            defaultSpeaker: manualSpeaker,
-            isLiveSegment: true,
-          });
-          const parsedLines = transcript
-            .split('\n')
-            .map((l) => l.trim())
-            .filter(Boolean);
-
-          const stamp = formatClock(elapsedSecRef.current);
-          const addedTurns: TranscriptTurn[] = parsedLines.map((line, i) => {
-            const lower = line.toLowerCase();
-            let speaker: 'Counselor' | 'Student' | 'Parent' = manualSpeaker;
-            let cleaned = line;
-            if (lower.startsWith('counselor:')) {
-              speaker = 'Counselor';
-              cleaned = line.slice('counselor:'.length).trim();
-            } else if (lower.startsWith('student:')) {
-              speaker = 'Student';
-              cleaned = line.slice('student:'.length).trim();
-            } else if (lower.startsWith('parent:')) {
-              speaker = 'Parent';
-              cleaned = line.slice('parent:'.length).trim();
-            }
-            return {
-              id: `mic-${Date.now()}-${i}`,
-              speaker,
-              channel: speaker === 'Counselor' ? 'Mic (Ch 1)' : 'Loopback (Ch 2)',
-              timestamp: stamp,
-              text: cleaned,
-            };
-          });
-
-          const updated = [...turnsRef.current, ...addedTurns];
-          setTurns(updated);
-          if (updated.length > 0) {
-            void runLiveAssist(updated);
-          }
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Microphone transcription failed.');
-        } finally {
-          setIsTranscribingMic(false);
-        }
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start(250);
-      if (!isCallActive) {
-        setIsCallActive(true);
-        setElapsedSec(0);
-      }
-      setIsMicRecording(true);
-    } catch {
-      setErrorMsg(
-        'Microphone access was blocked or unavailable. You can still type live utterances below or run a Live Demo Stream.'
-      );
-    }
-  };
-
-  const handleStopMicRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      mediaRecorderRef.current.stop();
-    }
-  };
-
-  const handleInjectTurn = (e: React.FormEvent) => {
+  const handleInjectTurn = (e: FormEvent) => {
     e.preventDefault();
-    const trimmed = manualInput.trim();
-    if (!trimmed) return;
-    if (!isCallActive) setIsCallActive(true);
-
-    const newTurn: TranscriptTurn = {
-      id: `manual-${Date.now()}`,
-      speaker: manualSpeaker,
-      channel: manualSpeaker === 'Counselor' ? 'Mic (Ch 1)' : 'Loopback (Ch 2)',
-      timestamp: formatClock(elapsedSec),
-      text: trimmed,
-    };
-    const nextTurns = [...turns, newTurn];
-    setTurns(nextTurns);
-    setManualInput('');
-    lastAssistedCountRef.current = nextTurns.length;
-    void runLiveAssist(nextTurns);
-  };
-
-  const runPostCallAnalysis = async (
-    targetStudent: StudentProfile,
-    previousStudent?: StudentProfile,
-    options?: { keepExistingAnalysis?: boolean }
-  ) => {
-    if (turns.length === 0) return;
-
-    analyzeAbortRef.current?.abort();
-    const controller = new AbortController();
-    analyzeAbortRef.current = controller;
-    analyzeActionRef.current = null;
-
-    setIsAnalysisPaused(false);
-    setIsAnalyzingCall(true);
-    setIsUpdatingForStudent(Boolean(options?.keepExistingAnalysis));
-    setErrorMsg(null);
-    try {
-      const fullTranscript = turns.map((t) => `${t.speaker}: ${t.text}`).join('\n');
-      const result = await analyzeCallTranscript(
-        {
-          transcript: fullTranscript,
-          studentContext: targetStudent,
-          previousStudentContext: previousStudent ?? null,
-          counselorName,
-          knowledgeBase,
-        },
-        controller.signal
-      );
-      setPostAnalysis(result);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        if (analyzeActionRef.current === 'pause') {
-          setIsAnalysisPaused(true);
-        }
-        return;
-      }
-      setErrorMsg(err instanceof Error ? err.message : 'Post-call analysis failed.');
-    } finally {
-      if (analyzeAbortRef.current === controller) {
-        analyzeAbortRef.current = null;
-      }
-      setIsAnalyzingCall(false);
-      setIsUpdatingForStudent(false);
-    }
-  };
-
-  const handleEndCallAndAnalyze = async () => {
-    if (isMicRecording) handleStopMicRecording();
-    setIsCallActive(false);
-    setIsDemoPaused(false);
-    await runPostCallAnalysis(selectedStudent);
-  };
-
-  const handleLinkedStudentChange = (nextStudentId: string) => {
-    if (!selectedStudent) return;
-    const prevStudent = selectedStudent;
-    const nextStudent = students.find((s) => s.id === nextStudentId);
-    onSelectStudent(nextStudentId);
-    setAnalysisSaved(false);
-
-    if (!nextStudent || prevStudent.id === nextStudent.id) return;
-
-    if (postAnalysis && turns.length > 0) {
-      setPostAnalysis((prev) => (prev ? adaptAnalysisForStudent(prev, prevStudent, nextStudent) : prev));
-      void runPostCallAnalysis(nextStudent, prevStudent, { keepExistingAnalysis: true });
-    }
-  };
-
-  const handlePauseCallAnalysis = () => {
-    if (!isAnalyzingCall) return;
-    analyzeActionRef.current = 'pause';
-    analyzeAbortRef.current?.abort();
-  };
-
-  const handleCancelCallAnalysis = () => {
-    analyzeActionRef.current = 'cancel';
-    analyzeAbortRef.current?.abort();
-    setIsAnalysisPaused(false);
-    setIsAnalyzingCall(false);
-  };
-
-  const coveredChecklistSet = new Set([
-    ...(liveAssist?.coveredChecklistIds ?? []),
-    ...manualCheckedIds,
-  ]);
-
-  const toggleChecklistManual = (id: string) => {
-    setManualCheckedIds((prev) =>
-      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
-    );
-  };
-
-  const handleSaveAnalysis = (edited: CallAnalysisResult) => {
-    if (!selectedStudent) return;
-    const fullTranscript = turns.map((t) => `${t.speaker}: ${t.text}`).join('\n');
-    onSaveCallAnalysis({
-      studentId: selectedStudent.id,
-      transcript: fullTranscript,
-      durationSec: Math.max(elapsedSec, turns.length * 24),
-      source: 'Live Co-Pilot',
-      analysis: edited,
-      checklistCoveredCount: coveredChecklistSet.size,
-    });
-    setAnalysisSaved(true);
+    submitRagChatTurn();
   };
 
   if (!selectedStudent) {
@@ -489,6 +102,8 @@ export default function LiveCopilotView({
       </div>
     );
   }
+
+  const sessionLocked = isCallActive || isDemoPlaying || isMicRecording;
 
   return (
     <div className="space-y-6">
@@ -532,8 +147,9 @@ export default function LiveCopilotView({
             <select
               id="student-select"
               value={selectedStudent.id}
-              onChange={(e) => onSelectStudent(e.target.value)}
-              disabled={isCallActive}
+              onChange={(e) => selectStudentForCopilot(e.target.value)}
+              disabled={sessionLocked}
+              title={sessionLocked ? 'End the active call before switching students' : 'Select active student'}
               className="ciq-select w-full md:w-auto md:max-w-[280px] xl:max-w-[340px] min-w-0 disabled:opacity-55"
             >
               {students.map((st) => (
@@ -595,6 +211,29 @@ export default function LiveCopilotView({
         )}
       </div>
 
+      {/* Interrupted Microphone Stream Recovery Banner */}
+      {micInterruptedNotice && (
+        <div
+          className="px-4 py-3 rounded-[8px] border text-[13px] flex flex-wrap items-center justify-between gap-3"
+          style={{
+            backgroundColor: 'var(--status-warning-bg)',
+            borderColor: 'var(--status-warning-border)',
+            color: 'var(--status-warning-text)',
+          }}
+        >
+          <span className="min-w-0 [overflow-wrap:anywhere]">
+            Session transcript and AI cue cards were restored after reload, but live microphone capture was stopped by the browser. Click &ldquo;Record Live Segment&rdquo; to start a new mic stream.
+          </span>
+          <button
+            type="button"
+            onClick={dismissMicInterruptedNotice}
+            className="font-mono text-[12px] font-bold underline shrink-0"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
       {errorMsg && (
         <div
           className="px-4 py-3 rounded-[8px] border text-[13px] flex flex-wrap items-center justify-between gap-3"
@@ -607,7 +246,7 @@ export default function LiveCopilotView({
           <span className="min-w-0 [overflow-wrap:anywhere]">{errorMsg}</span>
           <button
             type="button"
-            onClick={() => setErrorMsg(null)}
+            onClick={clearError}
             className="font-mono text-[12px] font-bold underline shrink-0"
           >
             Dismiss
@@ -633,7 +272,7 @@ export default function LiveCopilotView({
                   </div>
                 </div>
                 <span className="font-mono text-[11px] tabular-nums px-2 py-1 rounded bg-[var(--bg-secondary)] text-[var(--text-secondary)] shrink-0">
-                  {isCallActive ? `Connected · ${formatClock(elapsedSec)}` : 'Standby'}
+                  {isCallActive ? `Connected · ${formatCopilotClock(elapsedSec)}` : 'Standby'}
                 </span>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 text-[13px]">
@@ -680,20 +319,27 @@ export default function LiveCopilotView({
                     {isCallActive ? `Live Call — ${selectedStudent.name}` : 'Call Co-Pilot Ready'}
                   </div>
                   <div className="font-mono text-[11px] tabular-nums text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                    {formatClock(elapsedSec)} · {turns.length} turns captured
+                    {formatCopilotClock(elapsedSec)} · {turns.length} turns captured
                     {liveAssist?.detectedLanguage ? ` · ${liveAssist.detectedLanguage}` : ''}
                   </div>
                 </div>
               </div>
 
               <div className="w-full md:w-auto flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center gap-2 min-w-0">
-                {captureMode === 'demo' && !isCallActive && (
+                {captureMode === 'demo' && !isDemoPlaying && (
                   <select
-                    value={selectedScenarioId}
-                    onChange={(e) => handleScenarioChange(e.target.value)}
+                    value={activeScenario?.id ?? ''}
+                    onChange={(e) => {
+                      const chosen = scenarios.find((s) => s.id === e.target.value);
+                      if (chosen) selectStudentForCopilot(chosen.studentId);
+                    }}
+                    disabled={sessionLocked}
                     aria-label="Choose demo scenario"
-                    className="ciq-select w-full sm:w-auto sm:max-w-[240px] min-w-0"
+                    className="ciq-select w-full sm:w-auto sm:max-w-[260px] min-w-0 disabled:opacity-55"
                   >
+                    {!activeScenario && (
+                      <option value="">No demo scenario for {selectedStudent.name}</option>
+                    )}
                     {scenarios.map((sc) => (
                       <option key={sc.id} value={sc.id}>
                         {sc.title}
@@ -702,32 +348,33 @@ export default function LiveCopilotView({
                   </select>
                 )}
 
-                {captureMode === 'demo' && !isCallActive && (
+                {captureMode === 'demo' && !isDemoPlaying && (
                   <button
                     type="button"
-                    onClick={handleStartCall}
-                    className="ciq-btn-primary w-full sm:w-auto"
+                    onClick={startDemoCall}
+                    disabled={!activeScenario || sessionLocked}
+                    className="ciq-btn-primary w-full sm:w-auto disabled:opacity-50"
                   >
                     <PhoneCall className="w-4 h-4 shrink-0" />
-                    Start Live Call
+                    Play Demo Call
                   </button>
                 )}
 
-                {captureMode === 'demo' && isCallActive && (
+                {captureMode === 'demo' && isDemoPlaying && (
                   <button
                     type="button"
-                    onClick={() => setIsDemoPaused((p) => !p)}
+                    onClick={toggleDemoPause}
                     className="ciq-btn-secondary w-full sm:w-auto"
                   >
                     {isDemoPaused ? <Play className="w-4 h-4 shrink-0" /> : <Pause className="w-4 h-4 shrink-0" />}
-                    {isDemoPaused ? 'Resume' : 'Pause'}
+                    {isDemoPaused ? 'Resume Demo' : 'Pause Demo'}
                   </button>
                 )}
 
                 {captureMode === 'mic' && (
                   <button
                     type="button"
-                    onClick={isMicRecording ? handleStopMicRecording : handleStartMicRecording}
+                    onClick={isMicRecording ? stopMicRecording : () => void startMicRecording()}
                     disabled={isTranscribingMic}
                     className={`${isMicRecording ? 'ciq-btn-secondary' : 'ciq-btn-primary'} w-full sm:w-auto`}
                     style={
@@ -757,7 +404,7 @@ export default function LiveCopilotView({
                 {turns.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleEndCallAndAnalyze}
+                    onClick={() => void endCallAndAnalyze()}
                     disabled={isAnalyzingCall}
                     className="ciq-btn-secondary w-full sm:w-auto"
                   >
@@ -769,8 +416,33 @@ export default function LiveCopilotView({
                     {isAnalyzingCall ? 'Analyzing Call...' : 'End Call & Analyze'}
                   </button>
                 )}
+
+                {(isCallActive || turns.length > 0 || postAnalysis) && (
+                  <button
+                    type="button"
+                    onClick={endCallSession}
+                    className="ciq-btn-secondary w-full sm:w-auto"
+                    style={{
+                      color: 'var(--status-danger-text)',
+                      borderColor: 'var(--status-danger-border)',
+                    }}
+                  >
+                    <X className="w-4 h-4 shrink-0" />
+                    End Call
+                  </button>
+                )}
               </div>
             </div>
+
+            {/* Scenario Availability Strip when Demo Scenario is Unconfigured for Student */}
+            {captureMode === 'demo' && !activeScenario && (
+              <div className="px-4 sm:px-5 py-2.5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] flex items-center gap-2 text-[12px] text-[var(--text-secondary)]">
+                <Info className="w-4 h-4 shrink-0" />
+                <span>
+                  No pre-recorded demo scenario is assigned to <strong>{selectedStudent.name}</strong>. Use Live Microphone Capture or ask RAG questions below.
+                </span>
+              </div>
+            )}
 
             {/* Mobile/Tablet Pane Switcher (< 1024px) */}
             {!compactPanel && (
@@ -845,7 +517,7 @@ export default function LiveCopilotView({
               >
                 <div className="px-4 sm:px-5 py-3 border-b border-[var(--border-primary)] flex flex-wrap items-center justify-between gap-2 bg-[var(--bg-transcript)]">
                   <span className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
-                    Dual-Channel Diarized Transcript
+                    Dual-Channel Diarized Transcript &amp; RAG Query Log
                   </span>
                   <span className="font-mono text-[11px] text-[var(--text-muted)]">
                     Ch 1: Counselor Mic · Ch 2: System Audio Loopback
@@ -863,8 +535,8 @@ export default function LiveCopilotView({
                       </p>
                       <p className="text-[13px] text-[var(--text-secondary)] mt-1.5 leading-relaxed">
                         {captureMode === 'demo'
-                          ? 'Click "Start Live Call" above to stream a dual-channel Hinglish or English admissions call and watch Gemini surface verified cue cards in real time.'
-                          : 'Click "Record Live Segment" to speak into your microphone, or type a live student question below to test real-time RAG cue cards.'}
+                          ? 'Click "Play Demo Call" to stream this student’s call, or ask a question in the RAG chatbox below without starting demo playback.'
+                          : 'Click "Record Live Segment" to speak into your microphone, or ask a question below to fetch verified RAG cue cards.'}
                       </p>
                     </div>
                   ) : (
@@ -899,7 +571,7 @@ export default function LiveCopilotView({
                   <div ref={transcriptEndRef} />
                 </div>
 
-                {/* Live Turn Injection Bar */}
+                {/* Live Turn / Independent RAG Query Bar */}
                 <form
                   onSubmit={handleInjectTurn}
                   className="px-3.5 sm:px-4 py-3 border-t border-[var(--border-primary)] bg-[var(--bg-secondary)] flex flex-col sm:flex-row items-stretch sm:items-center gap-2"
@@ -920,7 +592,7 @@ export default function LiveCopilotView({
                     type="text"
                     value={manualInput}
                     onChange={(e) => setManualInput(e.target.value)}
-                    placeholder="Type a live utterance to test instant RAG cue cards..."
+                    placeholder="Ask a RAG question or enter a live utterance..."
                     className="ciq-input flex-1 min-w-0"
                   />
                   <button
@@ -955,7 +627,7 @@ export default function LiveCopilotView({
                   </div>
                   <button
                     type="button"
-                    onClick={() => runLiveAssist(turns)}
+                    onClick={() => void refreshLiveAssist()}
                     disabled={turns.length === 0 || isAssistLoading}
                     className="ciq-btn-ghost !min-h-[30px] !px-2 !text-[11px]"
                   >
@@ -998,6 +670,9 @@ export default function LiveCopilotView({
                   <div className="flex items-center gap-1.5 font-mono text-[12px] font-bold text-[var(--text-primary)]">
                     <BookOpen className="w-3.5 h-3.5 text-[var(--text-secondary)] shrink-0" />
                     <span>Verified Knowledge Base Cue Cards</span>
+                    <span className="font-normal text-[10px] text-[var(--text-muted)] ml-auto">
+                      {knowledgeBase.length} docs
+                    </span>
                   </div>
                   {liveAssist && liveAssist.cueCards.length > 0 ? (
                     <div className="divide-y divide-[var(--border-primary)] border border-[var(--border-primary)] rounded-[8px] bg-[var(--bg-kb-card)]">
@@ -1104,7 +779,7 @@ export default function LiveCopilotView({
           <div className="flex items-center justify-center gap-2 pt-1">
             <button
               type="button"
-              onClick={handlePauseCallAnalysis}
+              onClick={pauseCallAnalysis}
               className="ciq-btn-secondary"
             >
               <Pause className="w-3.5 h-3.5" />
@@ -1112,7 +787,7 @@ export default function LiveCopilotView({
             </button>
             <button
               type="button"
-              onClick={handleCancelCallAnalysis}
+              onClick={cancelCallAnalysis}
               className="ciq-btn-secondary"
               style={{
                 color: 'var(--status-danger-text)',
@@ -1144,7 +819,7 @@ export default function LiveCopilotView({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleEndCallAndAnalyze()}
+              onClick={() => void endCallAndAnalyze()}
               className="ciq-btn-primary"
             >
               <Play className="w-3.5 h-3.5" />
@@ -1152,7 +827,7 @@ export default function LiveCopilotView({
             </button>
             <button
               type="button"
-              onClick={handleCancelCallAnalysis}
+              onClick={cancelCallAnalysis}
               className="ciq-btn-secondary"
               style={{
                 color: 'var(--status-danger-text)',
@@ -1173,15 +848,12 @@ export default function LiveCopilotView({
           students={students}
           transcript={turns.map((t) => `${t.speaker}: ${t.text}`).join('\n')}
           isUpdatingForStudent={isUpdatingForStudent}
-          onSelectStudentId={handleLinkedStudentChange}
-          onViewProfile={onViewStudentProfile}
+          onSelectStudentId={changePostAnalysisStudent}
+          onViewProfile={viewStudentProfile}
           durationSec={Math.max(elapsedSec, turns.length * 24)}
           source="Live Co-Pilot"
-          onSave={handleSaveAnalysis}
-          onDiscard={() => {
-            setPostAnalysis(null);
-            setAnalysisSaved(false);
-          }}
+          onSave={savePostAnalysis}
+          onDiscard={discardPostAnalysis}
           saved={analysisSaved}
         />
       )}

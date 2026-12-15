@@ -26,14 +26,14 @@ export const COUNSELORS: CounselorProfile[] = [
     name: 'Vikram Mehta',
     initials: 'VM',
     role: 'Admissions Counselor',
-    campus: 'Delhi NCR',
+    campus: 'Noida',
     avatarBg: 'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
   },
   {
     name: 'Meera Nair',
     initials: 'MN',
     role: 'Student Success Lead',
-    campus: 'Bengaluru',
+    campus: 'Lucknow',
     avatarBg: 'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
   },
 ];
@@ -94,11 +94,11 @@ export const INITIAL_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
   },
   {
     id: 'KB-06',
-    campus: 'Delhi NCR',
+    campus: 'Lucknow',
     category: 'Admissions',
     title: 'Phase 2 Entrance Test (NAT) & Seat Blocking Dates',
     content:
-      'Online NAT Phase 2 exam runs Dec 14–16, 2026. Application deadline is Dec 11, 2026 (INR 1,200 fee, waived for early-bird counselors). Provisional seat blocking closes 7 days after offer release.',
+      'Online NAT Phase 2 exam runs Dec 14–16, 2026 across our Lucknow and partner centres. Application deadline is Dec 11, 2026 (INR 1,200 fee, waived for early-bird counselors). Provisional seat blocking closes 7 days after offer release.',
     updatedAt: '2026-12-02',
   },
   {
@@ -112,11 +112,11 @@ export const INITIAL_KNOWLEDGE_BASE: KnowledgeBaseItem[] = [
   },
   {
     id: 'KB-08',
-    campus: 'Delhi NCR',
+    campus: 'Noida',
     category: 'Campus Life',
-    title: 'Campus Tour & Parent Safety Protocol',
+    title: 'Noida Campus Tour & Parent Safety Protocol',
     content:
-      'Guided parent-student campus tours run Mon–Sat 10 AM to 5 PM with faculty 1-on-1 Q&A. Campus features 24x7 CCTV perimeter, dedicated female wardens, on-campus clinic, and GPS-tracked shuttle buses across Noida & Gurugram.',
+      'Guided parent-student campus tours run Mon–Sat 10 AM to 5 PM at our Noida Sector 62 campus with faculty 1-on-1 Q&A. Campus features 24x7 CCTV perimeter, dedicated female wardens, on-campus clinic, and GPS-tracked shuttle buses across Noida.',
     updatedAt: '2026-11-24',
   },
 ];
@@ -174,10 +174,10 @@ export const INITIAL_STUDENTS: StudentProfile[] = [
     phone: '+91 98112 60931',
     email: 'rohan.verma@example.com',
     preferredCourse: 'B.Tech Computer Science',
-    campus: 'Delhi NCR',
+    campus: 'Noida',
     assignedCounselor: 'Vikram Mehta',
     leadStatus: 'Warm',
-    leadRationale: 'Comparing Delhi NCR campus against two local private universities; frustrated by unanswered lateral entry query.',
+    leadRationale: 'Comparing Noida campus against two local private universities; frustrated by unanswered lateral entry query.',
     preferredLanguage: 'Hinglish (English + Hindi)',
     studentSentiment: 'Hesitant',
     parentSentiment: 'Concerned',
@@ -218,8 +218,8 @@ export const INITIAL_STUDENTS: StudentProfile[] = [
     phone: '+91 98180 51924',
     email: 'kabir.m@example.com',
     preferredCourse: 'BBA Digital Business',
-    campus: 'Delhi NCR',
-    assignedCounselor: 'Vikram Mehta',
+    campus: 'Lucknow',
+    assignedCounselor: 'Meera Nair',
     leadStatus: 'Cold',
     leadRationale: 'Strong refund/transfer hesitation after reading unverified placement reviews online.',
     preferredLanguage: 'English',
@@ -397,20 +397,20 @@ export const INITIAL_CALLS: CallRecord[] = [
     id: 'CALL-503',
     studentId: 'STU-103',
     counselorName: 'Vikram Mehta',
-    campus: 'Delhi NCR',
+    campus: 'Noida',
     date: '2026-12-01 18:05',
     durationSec: 518,
     source: 'Uploaded Recording',
     transcript:
-      'Counselor: Hello Mr. Verma, calling from Delhi NCR admissions desk about Rohan’s B.Tech inquiry.\nParent: Haan ji, mera beta Computer Engineering diploma complete kar chuka hai 64% ke saath. Humein direct 2nd year lateral entry chahiye, 1st year repeat nahi karna.\nStudent: Sir, kya mujhe extra math subjects clear karne honge aur kya meri diploma fee ke baad koi scholarship milegi?\nCounselor: Let me check with the registrar on exact bridge credits and revert within 24 hours. Meanwhile, our placements are very strong and campus infrastructure is top class, we have 40 labs and sports complex...\nParent: Dekhiye facilities hum baad mein dekh lenge, pehle lateral entry confirm karke official mail bhejiye kyunki do aur colleges mein seats bhar rahi hain.',
+      'Counselor: Hello Mr. Verma, calling from Noida admissions desk about Rohan’s B.Tech inquiry.\nParent: Haan ji, mera beta Computer Engineering diploma complete kar chuka hai 64% ke saath. Humein direct 2nd year lateral entry chahiye, 1st year repeat nahi karna.\nStudent: Sir, kya mujhe extra math subjects clear karne honge aur kya meri diploma fee ke baad koi scholarship milegi?\nCounselor: Let me check with the registrar on exact bridge credits and revert within 24 hours. Meanwhile, our placements are very strong and campus infrastructure is top class, we have 40 labs and sports complex...\nParent: Dekhiye facilities hum baad mein dekh lenge, pehle lateral entry confirm karke official mail bhejiye kyunki do aur colleges mein seats bhar rahi hain.',
     detectedLanguage: 'Hinglish (English + Hindi)',
     summaryBullets: [
       'Student Rohan holds an AICTE Computer Engineering diploma (64%) and wants direct 2nd-year B.Tech lateral entry.',
       'Student asked about bridge mathematics requirements and lateral-entry scholarship eligibility.',
       'Counselor spent excess time pitching general facilities instead of confirming AICTE lateral entry policy.',
-      'Parent warned they are actively evaluating two competing Delhi NCR colleges and need written confirmation urgently.',
+      'Parent warned they are actively evaluating two competing Noida colleges and need written confirmation urgently.',
     ],
-    studentInterests: ['B.Tech CS Lateral Entry (2nd Year)', 'Delhi NCR Campus'],
+    studentInterests: ['B.Tech CS Lateral Entry (2nd Year)', 'Noida Campus'],
     concernsAndObjections: [
       {
         topic: 'Lateral Entry Ambiguity',
@@ -450,12 +450,12 @@ export const INITIAL_CALLS: CallRecord[] = [
       openingTalkingPoints: [
         'Confirm immediately that 64% AICTE diploma qualifies for direct 2nd-year lateral entry (60% cutoff).',
         'Explain the Semester 3 bridge math module clearly and send the official registrar note.',
-        'Offer a guided Delhi NCR lab visit this weekend with the CS Head of Department.',
+        'Offer a guided Noida lab visit this weekend with the CS Head of Department.',
       ],
       avoidMentioning: ['1st-year foundation courses or generic campus sports brochure'],
     },
     whatsappDraft:
-      'Namaste Mr. Verma & Rohan! Confirming officially that Rohan’s 64% AICTE diploma meets our 60% eligibility criteria for direct 2nd-year B.Tech CS lateral entry at Delhi NCR campus. Sharing the Semester 3 bridge math overview and direct admission link here — let’s connect for 5 minutes today!',
+      'Namaste Mr. Verma & Rohan! Confirming officially that Rohan’s 64% AICTE diploma meets our 60% eligibility criteria for direct 2nd-year B.Tech CS lateral entry at Noida campus. Sharing the Semester 3 bridge math overview and direct admission link here — let’s connect for 5 minutes today!',
     emailDraft: {
       subject: 'Confirmed: Rohan Verma — Direct 2nd Year B.Tech CS Lateral Entry Eligibility',
       body: 'Dear Mr. Verma and Rohan,\n\nWe are pleased to confirm that with 64% in your AICTE-approved diploma, Rohan is eligible for direct 2nd-year B.Tech lateral entry.\n\nRegards,\nVikram Mehta',
@@ -466,8 +466,8 @@ export const INITIAL_CALLS: CallRecord[] = [
   {
     id: 'CALL-504',
     studentId: 'STU-105',
-    counselorName: 'Vikram Mehta',
-    campus: 'Delhi NCR',
+    counselorName: 'Meera Nair',
+    campus: 'Lucknow',
     date: '2026-12-03 14:40',
     durationSec: 345,
     source: 'Live Co-Pilot',
@@ -611,8 +611,8 @@ export const LIVE_DEMO_SCENARIOS: DemoScenario[] = [
     ],
   },
   {
-    id: 'SCEN-NCR-LATERAL',
-    title: 'Delhi NCR Lateral Entry & Safety Concerns (Hinglish)',
+    id: 'SCEN-NOIDA-LATERAL',
+    title: 'Rohan Verma — Noida Lateral Entry & Safety (Hinglish)',
     studentId: 'STU-103',
     languageLabel: 'Hinglish (English + Hindi)',
     description: 'Frustrated parent compares rival colleges, demands clarity on diploma lateral entry cutoff, bridge math, and Noida shuttle safety.',
@@ -627,7 +627,7 @@ export const LIVE_DEMO_SCENARIOS: DemoScenario[] = [
       },
       {
         speaker: 'Counselor',
-        text: 'Yes sir, 100% confirmed. Our cutoff for AICTE 3-year diploma holders is 60% aggregate, so Rohan’s 64% qualifies directly for 2nd-year B.Tech CS lateral entry. Only one bridge math module is included in Semester 3.',
+        text: 'Yes sir, 100% confirmed. Our cutoff for AICTE 3-year diploma holders is 60% aggregate, so Rohan’s 64% qualifies directly for 2nd-year B.Tech CS lateral entry at Noida. Only one bridge math module is included in Semester 3.',
       },
       {
         speaker: 'Student',
@@ -635,11 +635,102 @@ export const LIVE_DEMO_SCENARIOS: DemoScenario[] = [
       },
       {
         speaker: 'Counselor',
-        text: 'Yes Rohan, we run GPS-tracked shuttles across Noida and Gurugram, with 24x7 CCTV perimeter and on-campus medical clinic. You and Mr. Verma can visit this Saturday between 10 AM and 5 PM to meet the CS HOD.',
+        text: 'Yes Rohan, we run GPS-tracked shuttles across Noida, with 24x7 CCTV perimeter and on-campus medical clinic. You and Mr. Verma can visit this Saturday between 10 AM and 5 PM to meet the CS HOD.',
       },
       {
         speaker: 'Parent',
         text: 'Theek hai, pehle written lateral entry eligibility mail aur Saturday visit confirmation bhej dijiye. Hum Saturday subah 11 baje aayenge.',
+      },
+    ],
+  },
+  {
+    id: 'SCEN-PUNE-BDES',
+    title: 'Sneha Deshmukh — B.Des Studio & Hostel Security',
+    studentId: 'STU-104',
+    languageLabel: 'Hinglish (English + Marathi)',
+    description: 'New lead excited about Pune UX design labs; parent checks girls hostel security and Saturday portfolio visit pass.',
+    turns: [
+      {
+        speaker: 'Counselor',
+        text: 'Namaste Mr. Deshmukh and Sneha! I am calling to confirm everything ahead of your Saturday Pune campus visit for B.Des Product Design.',
+      },
+      {
+        speaker: 'Student',
+        text: 'Hi ma’am, I checked the prototyping studio photos! Will 1st-year B.Des students get direct UX lab and 3D fabrication access?',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'Yes Sneha, studio access starts in Semester 1 itself, and our faculty advisor will walk you through live student prototypes during Saturday’s portfolio review.',
+      },
+      {
+        speaker: 'Parent',
+        text: 'Mrs. Deshmukh was asking about girls hostel security and mess facilities for Pune campus. Please share exact hostel fee and safety rules.',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'Our Pune residential wing has dedicated female wardens, 24x7 biometric entry, and CCTV perimeter. Twin-sharing AC with 4-meal mess is 1,18,000 per year and triple-sharing non-AC is 88,000. Sending your Saturday pass on WhatsApp now.',
+      },
+    ],
+  },
+  {
+    id: 'SCEN-LUCKNOW-BBA',
+    title: 'Kabir Malhotra — BBA Deposit Retention & Placement Roles',
+    studentId: 'STU-105',
+    languageLabel: 'English',
+    description: 'Parent considers refund of INR 25K registration deposit after hearing rumors about sales-heavy BBA placements at Lucknow.',
+    turns: [
+      {
+        speaker: 'Parent',
+        text: 'Meera, we paid the 25,000 registration deposit last week for BBA Digital Business at Lucknow, but Kabir heard placements are mostly sales jobs. Honestly, we are considering requesting a refund.',
+      },
+      {
+        speaker: 'Student',
+        text: 'Yeah, I joined because I want product analytics and performance marketing roles, not cold-calling field sales.',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'I completely understand why you both raised this directly, and thank you for giving me a chance to share verified data before you decide.',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'In our audited 2025–26 BBA Digital Business cohort, 68% of accepted offers were in growth analytics, SEO/performance marketing, and D2C brand management. I can also connect Kabir directly with Riya from Class of 2025, who is now at Nykaa Digital.',
+      },
+      {
+        speaker: 'Student',
+        text: 'Speaking with an alumnus actually working in digital marketing would clear things up a lot. Can we set up a 15-minute call tomorrow evening?',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'Done Kabir — sending the audited role-wise placement PDF now and locking your 6 PM call with Riya tomorrow.',
+      },
+    ],
+  },
+  {
+    id: 'SCEN-BLR-MTECH',
+    title: 'Ananya Chatterjee — Bengaluru M.Tech Cloud & Shuttle',
+    studentId: 'STU-106',
+    languageLabel: 'English',
+    description: 'Applicant relocating from Kolkata compares GATE scholarship slabs, GPU compute availability, and Whitefield shuttle timings.',
+    turns: [
+      {
+        speaker: 'Counselor',
+        text: 'Good morning Mrs. Chatterjee and Ananya, calling from Bengaluru M.Tech Cloud Systems admissions desk.',
+      },
+      {
+        speaker: 'Student',
+        text: 'Hi Rohan! I am planning to relocate from Kolkata to Bengaluru for the 2026 batch and wanted to check GATE scholarship slabs and dedicated GPU cluster availability.',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'Valid GATE qualifiers receive up to a 25% tuition waiver alongside dedicated cloud GPU sandboxes for weekend industry capstone tracks.',
+      },
+      {
+        speaker: 'Student',
+        text: 'That helps! Could you also confirm Whitefield PG shuttle bus timings and Phase 2 NAT exam windows?',
+      },
+      {
+        speaker: 'Counselor',
+        text: 'I will share the Whitefield morning/evening shuttle schedule on WhatsApp today along with our Dec 14–16 Phase 2 schedule and application deadline of December 11.',
       },
     ],
   },

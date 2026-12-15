@@ -51,7 +51,7 @@ rules_version = '2';
 //      - phone: string (required, 0..40 chars)
 //      - email: string (required, 0..254 chars; '—', empty, or valid email format)
 //      - preferredCourse: string (required, 1..150 chars)
-//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR')
+//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune')
 //      - assignedCounselor: string (required, 1..120 chars)
 //      - leadStatus: string (required, 'Hot' | 'Warm' | 'Cold')
 //      - leadRationale: string (required, 0..1000 chars)
@@ -71,7 +71,7 @@ rules_version = '2';
 //      - id: string (required, immutable, == callId, 1..100 chars)
 //      - studentId: string (required, immutable, 1..100 chars)
 //      - counselorName: string (required, 1..120 chars)
-//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR')
+//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune')
 //      - date: string (required, 1..60 chars)
 //      - durationSec: number (required, 0..86400)
 //      - source: string (required, 'Live Co-Pilot' | 'Uploaded Recording')
@@ -100,7 +100,7 @@ rules_version = '2';
 //    Document ID: {kbId}
 //    Fields:
 //      - id: string (required, immutable, == kbId, 1..100 chars)
-//      - campus: string (required, 'Pune' | 'Bengaluru' | 'Delhi NCR' | 'All Campuses')
+//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune' | 'All Campuses')
 //      - category: string (required, 'Fees' | 'Hostel' | 'Scholarships' | 'Placements' | 'Admissions' | 'Campus Life')
 //      - title: string (required, 1..200 chars)
 //      - content: string (required, 1..10000 chars)
@@ -290,7 +290,7 @@ service cloud.firestore {
     }
 
     function isValidCampus(campus) {
-      return campus in ['Pune', 'Bengaluru', 'Delhi NCR'];
+      return campus in ['Bengaluru', 'Lucknow', 'Noida', 'Pune'];
     }
 
     function isValidLeadTemperature(temp) {
@@ -425,7 +425,7 @@ service cloud.firestore {
         && data.id == callId
         && data.studentId is string && data.studentId.size() >= 1 && data.studentId.size() <= 100
         && data.counselorName is string && data.counselorName.size() >= 1 && data.counselorName.size() <= 120
-        && data.campus in ['Pune', 'Bengaluru', 'Delhi NCR']
+        && isValidCampus(data.campus)
         && data.date is string && data.date.size() >= 1 && data.date.size() <= 60
         && (data.durationSec is int || data.durationSec is float) && data.durationSec >= 0 && data.durationSec <= 86400
         && data.source in ['Live Co-Pilot', 'Uploaded Recording']
@@ -461,7 +461,7 @@ service cloud.firestore {
         && hasNoPrivilegedFields(data)
         && isStringWithLength(data.id, 1, 100)
         && data.id == kbId
-        && data.campus in ['Pune', 'Bengaluru', 'Delhi NCR', 'All Campuses']
+        && (isValidCampus(data.campus) || data.campus == 'All Campuses')
         && data.category in ['Fees', 'Hostel', 'Scholarships', 'Placements', 'Admissions', 'Campus Life']
         && isStringWithLength(data.title, 1, 200)
         && isStringWithLength(data.content, 1, 10000)

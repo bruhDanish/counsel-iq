@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Plus, X } from 'lucide-react';
-import type { CallRecord, Campus, KnowledgeBaseItem, StudentProfile } from '../types';
+import { APPROVED_CAMPUSES, type CallRecord, type Campus, type KnowledgeBaseItem, type StudentProfile } from '../types';
 
 interface AnalyticsKnowledgeViewProps {
   students: StudentProfile[];
@@ -11,7 +11,7 @@ interface AnalyticsKnowledgeViewProps {
   deepLinkSeq?: number;
 }
 
-const CAMPUSES: Campus[] = ['Pune', 'Bengaluru', 'Delhi NCR'];
+const CAMPUSES: Campus[] = [...APPROVED_CAMPUSES];
 
 export default function AnalyticsKnowledgeView({
   students,
@@ -27,12 +27,10 @@ export default function AnalyticsKnowledgeView({
     if (!deepLinkSeq || !deepLinkCampus) return;
     if (
       deepLinkCampus === 'All' ||
-      deepLinkCampus === 'Pune' ||
-      deepLinkCampus === 'Bengaluru' ||
-      deepLinkCampus === 'Delhi NCR' ||
+      APPROVED_CAMPUSES.includes(deepLinkCampus as Campus) ||
       deepLinkCampus === 'All Campuses'
     ) {
-      setKbCampusFilter(deepLinkCampus);
+      setKbCampusFilter(deepLinkCampus as 'All' | Campus | 'All Campuses');
     }
   }, [deepLinkCampus, deepLinkSeq]);
   const [showAddForm, setShowAddForm] = useState(false);
@@ -232,9 +230,11 @@ export default function AnalyticsKnowledgeView({
               className="ciq-select flex-1 sm:flex-initial min-w-0"
             >
               <option value="All">All Campuses ({knowledgeBase.length})</option>
-              <option value="Pune">Pune</option>
-              <option value="Bengaluru">Bengaluru</option>
-              <option value="Delhi NCR">Delhi NCR</option>
+              {CAMPUSES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
             </select>
 
             <button
@@ -264,9 +264,11 @@ export default function AnalyticsKnowledgeView({
                   className="ciq-select w-full"
                 >
                   <option value="All Campuses">All Campuses</option>
-                  <option value="Pune">Pune</option>
-                  <option value="Bengaluru">Bengaluru</option>
-                  <option value="Delhi NCR">Delhi NCR</option>
+                  {CAMPUSES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>

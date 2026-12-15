@@ -1,4 +1,22 @@
-export type Campus = 'Pune' | 'Bengaluru' | 'Delhi NCR';
+export const APPROVED_CAMPUSES = ['Bengaluru', 'Lucknow', 'Noida', 'Pune'] as const;
+export type Campus = (typeof APPROVED_CAMPUSES)[number];
+
+export function normalizeCampus(raw: unknown, fallback: Campus = 'Noida'): Campus {
+  if (typeof raw !== 'string') return fallback;
+  const trimmed = raw.trim();
+  if (
+    trimmed === 'Bengaluru' ||
+    trimmed === 'Lucknow' ||
+    trimmed === 'Noida' ||
+    trimmed === 'Pune'
+  ) {
+    return trimmed;
+  }
+  if (trimmed === 'Delhi NCR') {
+    return 'Noida';
+  }
+  return fallback;
+}
 export type LeadTemperature = 'Hot' | 'Warm' | 'Cold';
 export type SentimentLabel = 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned' | 'Not Present';
 export type CommitmentStatus = 'Pending' | 'Completed' | 'Overdue';

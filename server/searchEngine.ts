@@ -7,12 +7,13 @@ import {
   type SearchableUserRecord,
 } from '../src/utils/universalSearchBuilder.js';
 import type { SearchCategory, SearchResponse } from '../src/types/search.js';
-import type {
-  AppNotification,
-  CallRecord,
-  KnowledgeBaseItem,
-  StudentNote,
-  StudentProfile,
+import {
+  normalizeCampus,
+  type AppNotification,
+  type CallRecord,
+  type KnowledgeBaseItem,
+  type StudentNote,
+  type StudentProfile,
 } from '../src/types.js';
 
 export interface ExecuteSearchOptions {
@@ -127,10 +128,20 @@ export async function executeUniversalSearch(
         : Promise.resolve(null),
     ]);
 
-  const students: StudentProfile[] = studentsSnap.docs.map((doc) => ({
-    ...(doc.data() as StudentProfile),
-    id: doc.id,
-  }));
+  const students: StudentProfile[] = studentsSnap.docs.map((doc) => {
+    const data = doc.data() as StudentProfile;
+    const migratedCampus =
+      data.campus === ('Delhi NCR' as string)
+        ? doc.id === 'STU-105'
+          ? 'Lucknow'
+          : 'Noida'
+        : normalizeCampus(data.campus);
+    return {
+      ...data,
+      id: doc.id,
+      campus: migratedCampus,
+    };
+  });
 
   const studentNameById = new Map<string, string>();
   for (const s of students) {
@@ -142,10 +153,20 @@ export async function executeUniversalSearch(
     studentNameById
   );
 
-  const calls: CallRecord[] = callsSnap.docs.map((doc) => ({
-    ...(doc.data() as CallRecord),
-    id: doc.id,
-  }));
+  const calls: CallRecord[] = callsSnap.docs.map((doc) => {
+    const data = doc.data() as CallRecord;
+    const migratedCampus =
+      data.campus === ('Delhi NCR' as string)
+        ? doc.id === 'CALL-504'
+          ? 'Lucknow'
+          : 'Noida'
+        : normalizeCampus(data.campus);
+    return {
+      ...data,
+      id: doc.id,
+      campus: migratedCampus,
+    };
+  });
 
   const notifications: AppNotification[] = notificationsSnap.docs.map((doc) => {
     const data = doc.data() as AppNotification;
@@ -155,10 +176,22 @@ export async function executeUniversalSearch(
     };
   });
 
-  const knowledgeBase: KnowledgeBaseItem[] = kbSnap.docs.map((doc) => ({
-    ...(doc.data() as KnowledgeBaseItem),
-    id: doc.id,
-  }));
+  const knowledgeBase: KnowledgeBaseItem[] = kbSnap.docs.map((doc) => {
+    const data = doc.data() as KnowledgeBaseItem;
+    const migratedCampus =
+      data.campus === 'All Campuses'
+        ? 'All Campuses'
+        : data.campus === ('Delhi NCR' as string)
+        ? doc.id === 'KB-06'
+          ? 'Lucknow'
+          : 'Noida'
+        : normalizeCampus(data.campus);
+    return {
+      ...data,
+      id: doc.id,
+      campus: migratedCampus,
+    };
+  });
 
   const users: SearchableUserRecord[] | undefined = usersSnap
     ? usersSnap.docs.map((doc) => {

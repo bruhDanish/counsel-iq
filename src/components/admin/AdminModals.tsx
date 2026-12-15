@@ -1032,7 +1032,7 @@ export function InstitutionModal({
   const [name, setName] = useState(initial?.name ?? '');
   const [code, setCode] = useState(initial?.code ?? '');
   const [campusesRaw, setCampusesRaw] = useState(
-    initial?.campuses.join(', ') ?? 'Pune, Bengaluru, Delhi NCR'
+    initial?.campuses.join(', ') ?? 'Bengaluru, Lucknow, Noida, Pune'
   );
   const [contactEmail, setContactEmail] = useState(initial?.contactEmail ?? '');
   const [adminUids, setAdminUids] = useState<string[]>(initial?.adminUids ?? []);

@@ -166,10 +166,19 @@ export const searchQuerySchema = z
 // Input Validation Schemas (Strict — rejects unexpected fields)
 // =============================================================================
 
+export const approvedCampusSchema = z.enum(['Bengaluru', 'Lucknow', 'Noida', 'Pune']);
+export const approvedKbCampusSchema = z.enum([
+  'Bengaluru',
+  'Lucknow',
+  'Noida',
+  'Pune',
+  'All Campuses',
+]);
+
 const knowledgeItemSchema = z
   .object({
     id: z.string().trim().min(1).max(100),
-    campus: z.string().trim().min(1).max(60),
+    campus: approvedKbCampusSchema,
     category: z.string().trim().min(1).max(60),
     title: z.string().trim().min(1).max(250),
     content: z.string().trim().min(1).max(10000),
@@ -190,7 +199,7 @@ const studentContextSchema = z
     name: z.string().trim().max(120).optional(),
     parentName: z.string().trim().max(120).optional(),
     preferredCourse: z.string().trim().max(150).optional(),
-    campus: z.string().trim().max(60).optional(),
+    campus: approvedCampusSchema.optional(),
     assignedCounselor: z.string().trim().max(120).optional(),
     leadStatus: z.string().trim().max(30).optional(),
     preferredLanguage: z.string().trim().max(80).optional(),
@@ -594,7 +603,7 @@ export const adminCreateInstitutionSchema = z
       .min(2)
       .max(32)
       .regex(/^[a-zA-Z0-9_-]+$/),
-    campuses: z.array(z.string().trim().min(1).max(80)).max(25).default(['Pune']),
+    campuses: z.array(approvedCampusSchema).min(1).max(25).default(['Pune']),
     contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
     adminUids: z.array(z.string().trim().min(1).max(128)).max(25).optional(),
   })
@@ -610,7 +619,7 @@ export const adminUpdateInstitutionSchema = z
       .max(32)
       .regex(/^[a-zA-Z0-9_-]+$/)
       .optional(),
-    campuses: z.array(z.string().trim().min(1).max(80)).max(25).optional(),
+    campuses: z.array(approvedCampusSchema).min(1).max(25).optional(),
     contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
     status: z.enum(['active', 'inactive']).optional(),
     adminUids: z.array(z.string().trim().min(1).max(128)).max(25).optional(),
