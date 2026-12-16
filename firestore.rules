@@ -29,6 +29,11 @@ rules_version = '2';
 //      - role: string
 //      - permissions: list<string>
 //      - institutionId: string | null
+//      - centerIds: list<string>
+//      - primaryCenterId: string | null
+//      - designation: string
+//      - phone: string
+//      - mustChangePassword: bool
 //      - status: string ('active' | 'disabled' | 'deleted')
 //      - emailVerified: bool
 //      - isProtectedInitialSuperAdmin: bool
@@ -51,7 +56,7 @@ rules_version = '2';
 //      - phone: string (required, 0..40 chars)
 //      - email: string (required, 0..254 chars; '—', empty, or valid email format)
 //      - preferredCourse: string (required, 1..150 chars)
-//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune')
+//      - campus: string (required, 2..80 chars, != 'Delhi NCR')
 //      - assignedCounselor: string (required, 1..120 chars)
 //      - leadStatus: string (required, 'Hot' | 'Warm' | 'Cold')
 //      - leadRationale: string (required, 0..1000 chars)
@@ -71,7 +76,7 @@ rules_version = '2';
 //      - id: string (required, immutable, == callId, 1..100 chars)
 //      - studentId: string (required, immutable, 1..100 chars)
 //      - counselorName: string (required, 1..120 chars)
-//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune')
+//      - campus: string (required, 2..80 chars, != 'Delhi NCR')
 //      - date: string (required, 1..60 chars)
 //      - durationSec: number (required, 0..86400)
 //      - source: string (required, 'Live Co-Pilot' | 'Uploaded Recording')
@@ -100,7 +105,7 @@ rules_version = '2';
 //    Document ID: {kbId}
 //    Fields:
 //      - id: string (required, immutable, == kbId, 1..100 chars)
-//      - campus: string (required, 'Bengaluru' | 'Lucknow' | 'Noida' | 'Pune' | 'All Campuses')
+//      - campus: string (required, 2..80 chars != 'Delhi NCR', or 'All Campuses')
 //      - category: string (required, 'Fees' | 'Hostel' | 'Scholarships' | 'Placements' | 'Admissions' | 'Campus Life')
 //      - title: string (required, 1..200 chars)
 //      - content: string (required, 1..10000 chars)
@@ -122,10 +127,11 @@ rules_version = '2';
 //    Fields:
 //      - notificationId: string (required, immutable, == notificationId, 1..160 chars)
 //      - userId: string (required, immutable, == userId)
+//      - centerId: string (optional, immutable if set, 1..128 chars)
 //      - studentId: string (required, immutable, 1..100 chars)
 //      - studentName: string (required, 1..120 chars)
 //      - relatedTaskId: string (required, immutable, 1..160 chars)
-//      - type: string (required, 'followup' | 'overdue' | 'deadline' | 'task')
+//      - type: string (required, 'followup' | 'overdue' | 'deadline' | 'task' | 'task_assigned' | 'task_reassigned' | 'task_completed')
 //      - title: string (required, 1..160 chars)
 //      - description: string (required, 1..500 chars)
 //      - dueAt: string (required, 0..60 chars)
@@ -167,6 +173,41 @@ rules_version = '2';
 //     Document ID: {configId}
 //     Access: all client reads and writes denied.
 //
+// 13. Collection: centers (Server-managed via Admin SDK)
+//     Document ID: {centerId}
+//     Access: read allowed for activated, non-disabled users with super_admin role
+//             or centerId in token.centerIds; all client writes denied.
+//
+// 14. Collection: leads (Server-managed via Admin SDK)
+//     Document ID: {leadId}
+//     Access: read allowed for activated, non-disabled users with center access
+//             who are center managers (super_admin/admin/lead) or assigned/owner;
+//             all client writes denied.
+//
+// 15. Subcollection: leads/{leadId}/notes
+//     Document ID: {noteId}
+//     Fields:
+//       - noteId: string (required, immutable, == noteId, 1..100 chars)
+//       - studentId: string (optional, immutable, == leadId, 1..100 chars; studentId or leadId required)
+//       - leadId: string (optional, immutable, == leadId, 1..100 chars; studentId or leadId required)
+//       - content: string (required, 0..50000 chars)
+//       - createdAt: timestamp (required, immutable)
+//       - updatedAt: timestamp (required)
+//       - createdBy: string (required, immutable, == request.auth.uid on create)
+//       - updatedBy: string (required, == request.auth.uid)
+//     Access: read/write allowed for activated, non-disabled users with lead access
+//             (excluding viewer role on writes).
+//
+// 16. Collection: calls (Server-managed via Admin SDK)
+//     Document ID: {callId}
+//     Access: read allowed for activated, non-disabled users with center access
+//             who are center managers or the call's counselorUid; all client writes denied.
+//
+// 17. Collection: tasks (Server-managed via Admin SDK)
+//     Document ID: {taskId}
+//     Access: read allowed for activated, non-disabled users with center access
+//             who are center managers, assignedToUid, or createdByUid; all client writes denied.
+//
 // =============================================================================
 
 service cloud.firestore {
@@ -184,6 +225,22 @@ service cloud.firestore {
       return !('disabled' in request.auth.token && request.auth.token.disabled == true);
     }
 
+    function isActivated() {
+      return !('mustChangePassword' in request.auth.token && request.auth.token.mustChangePassword == true);
+    }
+
+    function isCenterManager() {
+      return isAuthenticated()
+        && 'role' in request.auth.token
+        && request.auth.token.role in ['super_admin', 'admin', 'lead'];
+    }
+
+    function isViewer() {
+      return isAuthenticated()
+        && 'role' in request.auth.token
+        && request.auth.token.role == 'viewer';
+    }
+
     function hasValidInstitutionClaimIfPresent() {
       return isAuthenticated()
         && isAccountNotDisabled()
@@ -195,6 +252,33 @@ service cloud.firestore {
             || (request.auth.token.institutionId is string && request.auth.token.institutionId.size() <= 128));
     }
 
+    function hasCenterAccess(centerId) {
+      return centerId is string
+        && centerId.size() >= 1
+        && centerId.size() <= 128
+        && isAuthenticated()
+        && isAccountNotDisabled()
+        && isActivated()
+        && hasValidInstitutionClaimIfPresent()
+        && (('role' in request.auth.token && request.auth.token.role == 'super_admin')
+            || ('centerIds' in request.auth.token
+                && request.auth.token.centerIds is list
+                && centerId in request.auth.token.centerIds));
+    }
+
+    function hasLeadAccess(leadId) {
+      let leadPath = /databases/$(database)/documents/leads/$(leadId);
+      return isAuthenticated()
+        && isAccountNotDisabled()
+        && isActivated()
+        && exists(leadPath)
+        && ('centerId' in get(leadPath).data)
+        && hasCenterAccess(get(leadPath).data.centerId)
+        && (isCenterManager()
+            || ('assignedCounselorUid' in get(leadPath).data && get(leadPath).data.assignedCounselorUid == request.auth.uid)
+            || ('ownerUid' in get(leadPath).data && get(leadPath).data.ownerUid == request.auth.uid));
+    }
+
     function isOwner(userId) {
       return request.auth != null
         && request.auth.uid == userId
@@ -203,13 +287,15 @@ service cloud.firestore {
 
     function hasNoPrivilegedFields(data) {
       return !data.keys().hasAny([
-        'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims'
+        'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims',
+        'centerIds', 'primaryCenterId', 'mustChangePassword'
       ]);
     }
 
     function hasNoUserPrivilegedOrServerFields(data) {
       return !data.keys().hasAny([
         'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims',
+        'centerIds', 'primaryCenterId', 'designation', 'mustChangePassword',
         'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
         'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
         'emailVerified'
@@ -290,7 +376,10 @@ service cloud.firestore {
     }
 
     function isValidCampus(campus) {
-      return campus in ['Bengaluru', 'Lucknow', 'Noida', 'Pune'];
+      return campus is string
+        && campus.size() >= 2
+        && campus.size() <= 80
+        && campus != 'Delhi NCR';
     }
 
     function isValidLeadTemperature(temp) {
@@ -339,6 +428,7 @@ service cloud.firestore {
       ];
       let protectedServerFields = [
         'uid', 'role', 'roles', 'admin', 'isAdmin', 'institutionId', 'permissions', 'customClaims',
+        'centerIds', 'primaryCenterId', 'designation', 'mustChangePassword',
         'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
         'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
         'emailVerified'
@@ -495,23 +585,49 @@ service cloud.firestore {
         && data.updatedBy == userId;
     }
 
+    function isValidLeadNote(data, leadId, noteId) {
+      let requiredFields = ['noteId', 'content', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'];
+      let allowedFields = ['noteId', 'studentId', 'leadId', 'content', 'createdAt', 'updatedAt', 'createdBy', 'updatedBy'];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
+        && hasNoPrivilegedFields(data)
+        && isStringWithLength(data.noteId, 1, 100)
+        && data.noteId == noteId
+        && (('studentId' in data && isStringWithLength(data.studentId, 1, 100) && data.studentId == leadId)
+            || ('leadId' in data && isStringWithLength(data.leadId, 1, 100) && data.leadId == leadId))
+        && (!('studentId' in data) || (isStringWithLength(data.studentId, 1, 100) && data.studentId == leadId))
+        && (!('leadId' in data) || (isStringWithLength(data.leadId, 1, 100) && data.leadId == leadId))
+        && isStringWithLength(data.content, 0, 50000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && isStringWithLength(data.createdBy, 1, 128)
+        && isStringWithLength(data.updatedBy, 1, 128)
+        && data.updatedBy == request.auth.uid;
+    }
+
     function isValidNotification(data, userId, notificationId) {
-      let fields = [
+      let requiredFields = [
         'notificationId', 'userId', 'studentId', 'studentName', 'relatedTaskId',
         'type', 'title', 'description', 'dueAt', 'dueLabel', 'bucket',
         'createdAt', 'readAt', 'status', 'priority', 'actionLabel'
       ];
-      return hasRequiredFields(data, fields)
-        && hasOnlyAllowedFields(data, fields)
+      let allowedFields = [
+        'notificationId', 'userId', 'centerId', 'studentId', 'studentName', 'relatedTaskId',
+        'type', 'title', 'description', 'dueAt', 'dueLabel', 'bucket',
+        'createdAt', 'readAt', 'status', 'priority', 'actionLabel'
+      ];
+      return hasRequiredFields(data, requiredFields)
+        && hasOnlyAllowedFields(data, allowedFields)
         && hasNoPrivilegedFields(data)
         && isStringWithLength(data.notificationId, 1, 160)
         && data.notificationId == notificationId
         && data.userId is string
         && data.userId == userId
+        && (!('centerId' in data) || isStringWithLength(data.centerId, 1, 128))
         && isStringWithLength(data.studentId, 1, 100)
         && isStringWithLength(data.studentName, 1, 120)
         && isStringWithLength(data.relatedTaskId, 1, 160)
-        && data.type in ['followup', 'overdue', 'deadline', 'task']
+        && data.type in ['followup', 'overdue', 'deadline', 'task', 'task_assigned', 'task_reassigned', 'task_completed']
         && isStringWithLength(data.title, 1, 160)
         && isStringWithLength(data.description, 1, 500)
         && isStringWithLength(data.dueAt, 0, 60)
@@ -601,6 +717,8 @@ service cloud.firestore {
           && isValidNotification(request.resource.data, userId, notificationId);
         allow update: if isOwner(userId)
           && areImmutableFieldsUnchanged(['notificationId', 'userId', 'studentId', 'relatedTaskId', 'createdAt'])
+          && (!('centerId' in resource.data)
+              || ('centerId' in request.resource.data && request.resource.data.centerId == resource.data.centerId))
           && isValidNotification(request.resource.data, userId, notificationId);
         allow delete: if isOwner(userId);
       }
@@ -647,6 +765,56 @@ service cloud.firestore {
 
     match /platformConfig/{configId} {
       allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Top-Level Multi-Center Collections (Server-Assisted; Admin SDK Writes)
+    // =========================================================================
+
+    match /centers/{centerId} {
+      allow read: if hasCenterAccess(centerId);
+      allow write: if false;
+    }
+
+    match /leads/{leadId} {
+      allow read: if 'centerId' in resource.data
+        && hasCenterAccess(resource.data.centerId)
+        && (isCenterManager()
+            || ('assignedCounselorUid' in resource.data && resource.data.assignedCounselorUid == request.auth.uid)
+            || ('ownerUid' in resource.data && resource.data.ownerUid == request.auth.uid));
+      allow write: if false;
+
+      match /notes/{noteId} {
+        allow read: if hasLeadAccess(leadId);
+        allow create: if hasLeadAccess(leadId)
+          && !isViewer()
+          && request.resource.data.createdBy == request.auth.uid
+          && isValidLeadNote(request.resource.data, leadId, noteId);
+        allow update: if hasLeadAccess(leadId)
+          && !isViewer()
+          && areImmutableFieldsUnchanged(['noteId', 'studentId', 'leadId', 'createdAt', 'createdBy'])
+          && isValidLeadNote(request.resource.data, leadId, noteId);
+        allow delete: if hasLeadAccess(leadId)
+          && !isViewer()
+          && (isCenterManager() || resource.data.createdBy == request.auth.uid);
+      }
+    }
+
+    match /calls/{callId} {
+      allow read: if 'centerId' in resource.data
+        && hasCenterAccess(resource.data.centerId)
+        && (isCenterManager()
+            || ('counselorUid' in resource.data && resource.data.counselorUid == request.auth.uid));
+      allow write: if false;
+    }
+
+    match /tasks/{taskId} {
+      allow read: if 'centerId' in resource.data
+        && hasCenterAccess(resource.data.centerId)
+        && (isCenterManager()
+            || ('assignedToUid' in resource.data && resource.data.assignedToUid == request.auth.uid)
+            || ('createdByUid' in resource.data && resource.data.createdByUid == request.auth.uid));
+      allow write: if false;
     }
 
     // Default deny for all other paths

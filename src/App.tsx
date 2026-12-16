@@ -9,6 +9,7 @@ import {
   Headphones,
   Loader2,
   LogOut,
+  MapPin,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
@@ -16,12 +17,34 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
 import { auth, isFirebaseConfigured } from './lib/firebase';
 import { AdminApiError, fetchAuthSession } from './services/adminApi';
-import type { AuthSessionInfo } from './types/admin';
+import type { AuthSessionInfo, PlatformRole } from './types/admin';
+import type { DemoPersonaKey, DemoSessionInfo } from './types/demo';
+import {
+  clearDemoSession,
+  createDemoLead,
+  createDemoTask,
+  fetchDemoWorkspace,
+  loadStoredDemoSession,
+  startDemoSession,
+  updateDemoTask,
+} from './services/demoApi';
+import {
+  createCenterLeadRecord,
+  createTask,
+  deleteTask,
+  fetchAuthorizedCenters,
+  fetchAuthorizedLeadsAndCalls,
+  fetchAuthorizedTasks,
+  fetchStaffDirectory,
+  updateTask,
+  type StaffDirectoryMember,
+} from './services/workspaceApi';
 import {
   initializeUserDatabase,
   markAllNotificationsReadInDb,
@@ -42,10 +65,15 @@ import type {
   AppNotification,
   CallAnalysisResult,
   CallRecord,
+  CenterRecord,
   KnowledgeBaseItem,
   NotificationSettings,
   StudentProfile,
+  TaskPriority,
+  TaskRecord,
+  TaskStatus,
 } from './types';
+import { campusToCenterId } from './types';
 import {
   COUNSELORS,
   INITIAL_CALLS,
@@ -70,6 +98,7 @@ import {
   AuthErrorScreen,
   AuthLoadingScreen,
   OnboardingRequiredScreen,
+  PasswordActivationScreen,
   PendingApprovalScreen,
   type AuthFlowState,
 } from './components/AuthStatusScreens';
@@ -314,6 +343,14 @@ export default function App() {
   );
   const [authStatusMessage, setAuthStatusMessage] = useState<string | null>(null);
   const [useLocalDemo, setUseLocalDemo] = useState<boolean>(false);
+  const [demoSession, setDemoSession] = useState<DemoSessionInfo | null>(() =>
+    loadStoredDemoSession()
+  );
+  const [demoSwitching, setDemoSwitching] = useState<boolean>(false);
+  const [centers, setCenters] = useState<CenterRecord[]>([]);
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [staffDirectory, setStaffDirectory] = useState<StaffDirectoryMember[]>([]);
+  const [activeCenterId, setActiveCenterId] = useState<string>('all');
   const [authTransitioning, setAuthTransitioning] = useState<boolean>(false);
   const [workspaceInitRetryTick, setWorkspaceInitRetryTick] = useState<number>(0);
   const wasOnAuthScreenRef = useRef<boolean>(false);
@@ -352,18 +389,46 @@ export default function App() {
   );
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const profileIdentity = useMemo(
-    () =>
-      resolveAuthenticatedIdentity({
-        firebaseUser: authUser,
-        sessionInfo: adminSession,
-        sessionResolved,
-        authLoading,
-      }),
-    [authUser, adminSession, sessionResolved, authLoading]
+  const profileIdentity = useMemo(() => {
+    if (demoSession) {
+      return {
+        displayName: demoSession.persona.displayName,
+        email: demoSession.persona.email,
+        initials: demoSession.persona.initials,
+        subtitle: `${demoSession.persona.label} · ${demoSession.persona.centerSummary}`,
+        isLoading: false,
+      };
+    }
+    return resolveAuthenticatedIdentity({
+      firebaseUser: authUser,
+      sessionInfo: adminSession,
+      sessionResolved,
+      authLoading,
+    });
+  }, [demoSession, authUser, adminSession, sessionResolved, authLoading]);
+
+  const resolvedCounselorName = demoSession
+    ? demoSession.persona.displayName
+    : authUser
+      ? profileIdentity.displayName
+      : activeCounselorName || COUNSELORS[0].name;
+
+  const currentRole: PlatformRole = demoSession
+    ? demoSession.persona.role
+    : adminSession?.role ?? 'counselor';
+
+  const currentPermissions = useMemo(
+    () => (demoSession ? demoSession.persona.permissions : adminSession?.permissions ?? []),
+    [demoSession, adminSession]
   );
 
-  const resolvedCounselorName = authUser ? profileIdentity.displayName : activeCounselorName || COUNSELORS[0].name;
+  const canAssignTasks =
+    currentRole === 'super_admin' ||
+    currentRole === 'admin' ||
+    currentRole === 'lead' ||
+    currentPermissions.includes('tasks.assign');
+
+  const canManageTasks = currentRole !== 'viewer';
 
   const demoCounselor = useMemo(() => {
     const found = COUNSELORS.find((c) => c.name === activeCounselorName);
@@ -384,6 +449,10 @@ export default function App() {
   const clearWorkspaceState = useCallback(() => {
     setStudents([]);
     setCalls([]);
+    setCenters([]);
+    setTasks([]);
+    setStaffDirectory([]);
+    setActiveCenterId('all');
     setKnowledgeBase([]);
     setStoredNotifications([]);
     setNotificationSettings(DEFAULT_NOTIFICATION_SETTINGS);
@@ -475,7 +544,61 @@ export default function App() {
   }, [authUser]);
 
   useEffect(() => {
-    if (!isFirebaseConfigured || !authUser || authFlowState !== 'authorized') return;
+    if (!demoSession) return;
+    let cancelled = false;
+
+    const loadDemo = async () => {
+      setDbError(null);
+      setWorkspaceLoaded(false);
+      try {
+        const ws = await fetchDemoWorkspace(demoSession.token);
+        if (cancelled) return;
+        setCenters(ws.centers);
+        setStudents(ws.students);
+        setCalls(ws.calls);
+        setTasks(ws.tasks);
+        setStaffDirectory(
+          ws.counselors.map((c) => ({
+            uid: c.uid,
+            name: c.name,
+            email: c.email,
+            role: c.role,
+            centerIds: c.centerIds,
+            designation: c.designation,
+            status: 'active',
+          }))
+        );
+        setKnowledgeBase(ws.knowledgeBase);
+        setStoredNotifications(ws.notifications);
+        setSelectedStudentId((prev) =>
+          ws.students.some((s) => s.id === prev) ? prev : ws.students[0]?.id ?? ''
+        );
+        setActiveCenterId((prev) => {
+          if (ws.centers.length === 1) return ws.centers[0].id;
+          return prev !== 'all' && ws.centers.some((c) => c.id === prev) ? prev : 'all';
+        });
+        setWorkspaceLoaded(true);
+        setNotificationsLoaded(true);
+        setAuthFlowState('authorized');
+      } catch (err) {
+        if (cancelled) return;
+        clearDemoSession();
+        setDemoSession(null);
+        setDbError(null);
+        setToastMessage(
+          err instanceof Error ? err.message : 'Visitor demo session expired.'
+        );
+      }
+    };
+
+    void loadDemo();
+    return () => {
+      cancelled = true;
+    };
+  }, [demoSession]);
+
+  useEffect(() => {
+    if (demoSession || !isFirebaseConfigured || !authUser || authFlowState !== 'authorized') return;
 
     let unsubWorkspace: (() => void) | null = null;
     let unsubNotifications: (() => void) | null = null;
@@ -494,6 +617,33 @@ export default function App() {
         if (!isCurrentSession()) return;
         setDbInitialized(true);
 
+        const [centersRes, leadsRes, tasksRes, staffRes] = await Promise.allSettled([
+          fetchAuthorizedCenters(),
+          fetchAuthorizedLeadsAndCalls(),
+          fetchAuthorizedTasks(),
+          fetchStaffDirectory(),
+        ]);
+
+        let sharedStudents: StudentProfile[] = [];
+        let sharedCalls: CallRecord[] = [];
+        if (centersRes.status === 'fulfilled' && isCurrentSession()) {
+          setCenters(centersRes.value);
+          setActiveCenterId((prev) => {
+            if (centersRes.value.length === 1) return centersRes.value[0].id;
+            return prev !== 'all' && centersRes.value.some((c) => c.id === prev) ? prev : 'all';
+          });
+        }
+        if (leadsRes.status === 'fulfilled' && isCurrentSession()) {
+          sharedStudents = leadsRes.value.students;
+          sharedCalls = leadsRes.value.calls;
+        }
+        if (tasksRes.status === 'fulfilled' && isCurrentSession()) {
+          setTasks(tasksRes.value);
+        }
+        if (staffRes.status === 'fulfilled' && isCurrentSession()) {
+          setStaffDirectory(staffRes.value);
+        }
+
         let studentsReady = false;
         let callsReady = false;
         let kbReady = false;
@@ -507,16 +657,31 @@ export default function App() {
           onStudents: (rows) => {
             if (!isCurrentSession()) return;
             studentsReady = true;
-            setStudents(rows);
+            const mergedMap = new Map<string, StudentProfile>();
+            for (const s of rows) {
+              mergedMap.set(s.id, { ...s, centerId: s.centerId ?? campusToCenterId(s.campus) });
+            }
+            for (const s of sharedStudents) {
+              mergedMap.set(s.id, s);
+            }
+            const merged = Array.from(mergedMap.values());
+            setStudents(merged);
             setSelectedStudentId((prev) =>
-              rows.some((s) => s.id === prev) ? prev : rows[0]?.id ?? ''
+              merged.some((s) => s.id === prev) ? prev : merged[0]?.id ?? ''
             );
             markWorkspaceReady();
           },
           onCalls: (rows) => {
             if (!isCurrentSession()) return;
             callsReady = true;
-            setCalls(rows);
+            const mergedMap = new Map<string, CallRecord>();
+            for (const c of rows) {
+              mergedMap.set(c.id, { ...c, centerId: c.centerId ?? campusToCenterId(c.campus) });
+            }
+            for (const c of sharedCalls) {
+              mergedMap.set(c.id, c);
+            }
+            setCalls(Array.from(mergedMap.values()));
             markWorkspaceReady();
           },
           onKnowledgeBase: (rows) => {
@@ -568,7 +733,7 @@ export default function App() {
       unsubNotifications?.();
       unsubNotifSettings?.();
     };
-  }, [authUser, authFlowState, workspaceInitRetryTick]);
+  }, [authUser, authFlowState, demoSession, workspaceInitRetryTick]);
 
   const refreshAdminSession = useCallback(async () => {
     if (!authUser || !isFirebaseConfigured) {
@@ -599,7 +764,10 @@ export default function App() {
         diagAuth('first_login_init', { uid: info.uid, role: info.role });
       }
 
-      if (info.authState === 'pending_approval') {
+      if (info.authState === 'password_change_required') {
+        setAuthStatusMessage(info.statusMessage ?? null);
+        setAuthFlowState('password_change_required');
+      } else if (info.authState === 'pending_approval') {
         setAuthStatusMessage(info.statusMessage ?? null);
         setAuthFlowState('pending_approval');
       } else if (info.authState === 'onboarding_required') {
@@ -718,13 +886,16 @@ export default function App() {
     return () => window.clearInterval(interval);
   }, []);
 
-  const currentActorId = authUser?.uid ?? 'local-demo';
+  const currentActorId = demoSession
+    ? `demo:${demoSession.persona.key}`
+    : authUser?.uid ?? 'local-demo';
 
   const { activeNotifications, notificationUpserts, notificationResolveIds } = useMemo(() => {
     const derived = deriveEligibleNotifications({
       students,
       calls,
       knowledgeBase,
+      tasks,
       settings: notificationSettings,
       userId: currentActorId,
       now: new Date(notificationTick),
@@ -736,10 +907,11 @@ export default function App() {
       notificationUpserts: reconciled.upserts,
       notificationResolveIds: reconciled.resolveIds,
     };
-  }, [students, calls, knowledgeBase, notificationSettings, currentActorId, notificationTick, storedNotifications]);
+  }, [students, calls, knowledgeBase, tasks, notificationSettings, currentActorId, notificationTick, storedNotifications]);
 
   // Sync only genuine diffs back to storage / Firestore (prevents duplicate creation & loops)
   useEffect(() => {
+    if (demoSession) return;
     if (authUser && (!dbInitialized || !workspaceLoaded || !notificationsLoaded)) return;
     if (notificationUpserts.length === 0 && notificationResolveIds.length === 0) return;
 
@@ -958,6 +1130,25 @@ export default function App() {
   };
 
   const handleAddStudent = (studentData: Omit<StudentProfile, 'id'>) => {
+    if (demoSession) {
+      void createDemoLead(demoSession.token, {
+        name: studentData.name,
+        preferredCourse: studentData.preferredCourse,
+        centerId: studentData.centerId || campusToCenterId(studentData.campus),
+        phone: studentData.phone,
+        leadStatus: studentData.leadStatus,
+      })
+        .then((created) => {
+          setStudents((prev) => [created, ...prev]);
+          setSelectedStudentId(created.id);
+          showToast(`Demo lead "${created.name}" created in sandbox session.`);
+        })
+        .catch((err) => {
+          showToast(err instanceof Error ? err.message : 'Unable to add demo lead.');
+        });
+      return;
+    }
+
     const numericIds = students
       .map((s) => Number.parseInt(s.id.replace(/\D+/g, ''), 10))
       .filter((n) => !Number.isNaN(n));
@@ -965,16 +1156,100 @@ export default function App() {
     const newStudent: StudentProfile = {
       ...studentData,
       id: `STU-${nextNum}`,
+      centerId: studentData.centerId || campusToCenterId(studentData.campus),
     };
     setStudents((prev) => [newStudent, ...prev]);
     setSelectedStudentId(newStudent.id);
     if (authUser) {
-      void saveStudentToDb(authUser.uid, newStudent).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to save student to Firestore.');
+      void createCenterLeadRecord({
+        id: newStudent.id,
+        name: newStudent.name,
+        parentName: newStudent.parentName,
+        preferredCourse: newStudent.preferredCourse,
+        campus: newStudent.campus,
+        centerId: newStudent.centerId,
+        leadStatus: newStudent.leadStatus,
+        phone: newStudent.phone,
+        email: newStudent.email,
+        preferredLanguage: newStudent.preferredLanguage,
+        assignedCounselor: newStudent.assignedCounselor,
+        applicationDeadline: newStudent.applicationDeadline,
+        profileCategory: newStudent.profileCategory === 'lead' ? 'lead' : 'student',
+      }).catch((err) => {
+        setDbError(err instanceof Error ? err.message : 'Failed to save lead to center directory.');
       });
+      void saveStudentToDb(authUser.uid, newStudent).catch(() => {});
     }
     const label = newStudent.profileCategory === 'lead' ? 'new enquiry/lead' : 'existing student';
     showToast(`Added ${newStudent.name} as ${label}.`);
+  };
+
+  const handleStartVisitorDemo = async (persona: DemoPersonaKey) => {
+    setDemoSwitching(true);
+    try {
+      clearWorkspaceState();
+      const session = await startDemoSession(persona);
+      setDemoSession(session);
+      setActiveTabState('copilot');
+      showToast(`Visitor Demo Mode started as ${session.persona.displayName} (${session.persona.label}).`);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Unable to start Visitor Demo Mode.');
+      throw err;
+    } finally {
+      setDemoSwitching(false);
+    }
+  };
+
+  const handleExitDemoMode = () => {
+    clearDemoSession();
+    setDemoSession(null);
+    clearWorkspaceState();
+    setAuthFlowState('unauthenticated');
+    showToast('Exited Visitor Demo Mode.');
+  };
+
+  const handleCreateTaskAction = async (input: {
+    title: string;
+    description?: string;
+    studentId: string;
+    centerId?: string;
+    assignedToUid: string;
+    priority: TaskPriority;
+    dueDate: string;
+    dueTime?: string;
+  }) => {
+    const created = demoSession
+      ? await createDemoTask(demoSession.token, input)
+      : await createTask(input);
+    setTasks((prev) => [created, ...prev]);
+    showToast(`Task assigned to ${created.assignedToName}.`);
+  };
+
+  const handleUpdateTaskAction = async (
+    taskId: string,
+    patch: {
+      status?: TaskStatus;
+      assignedToUid?: string;
+      priority?: TaskPriority;
+      dueDate?: string;
+    }
+  ) => {
+    const updated = demoSession
+      ? await updateDemoTask(demoSession.token, taskId, patch)
+      : await updateTask(taskId, patch);
+    setTasks((prev) => prev.map((t) => (t.id === updated.id ? updated : t)));
+    showToast(`Updated task "${updated.title}".`);
+  };
+
+  const handleDeleteTaskAction = async (taskId: string) => {
+    if (demoSession) {
+      setTasks((prev) => prev.filter((t) => t.id !== taskId));
+      showToast('Removed demo task.');
+      return;
+    }
+    await deleteTask(taskId);
+    setTasks((prev) => prev.filter((t) => t.id !== taskId));
+    showToast('Task deleted.');
   };
 
   const handleResetDemoData = () => {
@@ -1098,13 +1373,14 @@ export default function App() {
     [students, pushNavHistory]
   );
 
-  if (authLoading || authFlowState === 'initializing') {
+  if (!demoSession && (authLoading || authFlowState === 'initializing')) {
     return <AuthLoadingScreen message="Verifying your account..." />;
   }
 
-  if ((!authUser && (!useLocalDemo || isFirebaseConfigured)) || authTransitioning) {
+  if (!demoSession && ((!authUser && (!useLocalDemo || isFirebaseConfigured)) || authTransitioning)) {
     return (
       <AuthScreen
+        onStartDemoSession={handleStartVisitorDemo}
         onContinueLocalDemo={!isFirebaseConfigured ? () => {
           setUseLocalDemo(true);
           setAuthFlowState('authorized');
@@ -1114,11 +1390,26 @@ export default function App() {
     );
   }
 
-  if (isFirebaseConfigured && authUser && (authFlowState === 'loading_profile' || authFlowState === 'authenticated' || !sessionResolved)) {
+  if (!demoSession && isFirebaseConfigured && authUser && (authFlowState === 'loading_profile' || authFlowState === 'authenticated' || !sessionResolved)) {
     return <AuthLoadingScreen message="Setting up your workspace..." />;
   }
 
-  if (isFirebaseConfigured && authUser && authFlowState === 'onboarding_required') {
+  if (!demoSession && isFirebaseConfigured && authUser && authFlowState === 'password_change_required') {
+    return (
+      <PasswordActivationScreen
+        email={authUser.email ?? ''}
+        displayName={adminSession?.displayName ?? authUser.displayName ?? undefined}
+        onActivated={(nextSession) => {
+          setAdminSession(nextSession);
+          setAuthFlowState('authorized');
+          showToast('Account activated. Welcome to CounselIQ!');
+        }}
+        onSignOut={() => void handleSignOut()}
+      />
+    );
+  }
+
+  if (!demoSession && isFirebaseConfigured && authUser && authFlowState === 'onboarding_required') {
     return (
       <>
         <OnboardingRequiredScreen
@@ -1144,7 +1435,7 @@ export default function App() {
     );
   }
 
-  if (isFirebaseConfigured && authUser && authFlowState === 'pending_approval') {
+  if (!demoSession && isFirebaseConfigured && authUser && authFlowState === 'pending_approval') {
     return (
       <PendingApprovalScreen
         email={authUser.email ?? ''}
@@ -1155,7 +1446,7 @@ export default function App() {
     );
   }
 
-  if (isFirebaseConfigured && authUser && authFlowState === 'access_denied') {
+  if (!demoSession && isFirebaseConfigured && authUser && authFlowState === 'access_denied') {
     return (
       <AccessDeniedScreen
         email={authUser.email ?? ''}
@@ -1165,7 +1456,7 @@ export default function App() {
     );
   }
 
-  if (isFirebaseConfigured && authUser && authFlowState === 'error') {
+  if (!demoSession && isFirebaseConfigured && authUser && authFlowState === 'error') {
     return (
       <AuthErrorScreen
         message={authStatusMessage || 'Failed to verify session with CounselIQ backend.'}
@@ -1273,7 +1564,7 @@ export default function App() {
               </div>
             </div>
           ))}
-          {adminSession && (adminSession.role === 'super_admin' || adminSession.role === 'admin') && (
+          {!demoSession && adminSession && (adminSession.role === 'super_admin' || adminSession.role === 'admin') && (
             <div className="space-y-1.5">
               {!isCompact && (
                 <div className="px-3 font-mono text-[11px] font-bold tracking-[0.06em] text-[var(--text-muted)] truncate">
@@ -1325,7 +1616,17 @@ export default function App() {
         {/* Counselor Switcher, Firebase Account & Session Controls */}
         <div className={`border-t border-[var(--border-primary)] space-y-3 ${isCompact ? 'p-2.5' : 'p-3.5 xl:p-4'}`}>
           {!isCompact &&
-            (authUser ? (
+            (demoSession ? (
+              <div className="px-3 py-2 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] space-y-1 text-[11px]">
+                <div className="flex items-center justify-between gap-2 font-mono font-bold text-[var(--text-primary)]">
+                  <span>VISITOR DEMO</span>
+                  <span>{demoSession.persona.label}</span>
+                </div>
+                <div className="text-[10px] text-[var(--text-muted)] truncate">
+                  {demoSession.persona.centerSummary}
+                </div>
+              </div>
+            ) : authUser ? (
               <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-card)] border border-[var(--border-primary)] space-y-1">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
@@ -1377,7 +1678,7 @@ export default function App() {
               </div>
             ))}
 
-          {authUser ? (
+          {demoSession || authUser ? (
             <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
               <span
                 title={profileIdentity.email ? `${profileIdentity.displayName} (${profileIdentity.email})` : profileIdentity.displayName}
@@ -1474,7 +1775,8 @@ export default function App() {
 
   return (
     <LiveCopilotProvider
-      userId={authUser?.uid ?? null}
+      userId={demoSession ? `demo:${demoSession.persona.key}` : authUser?.uid ?? null}
+      demoToken={demoSession?.token ?? null}
       students={students}
       selectedStudentId={selectedStudentId}
       onSelectStudent={setSelectedStudentId}
@@ -1596,9 +1898,35 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2.5 sm:flex-1 sm:justify-end min-w-0 shrink-0 sm:shrink">
+            {centers.length > 0 && activeTab !== 'admin' && (
+              <div className="hidden md:flex items-center gap-1.5 shrink-0">
+                <MapPin className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+                {centers.length > 1 ? (
+                  <select
+                    aria-label="Active workspace center"
+                    value={activeCenterId}
+                    onChange={(e) => setActiveCenterId(e.target.value)}
+                    className="ciq-select !h-8 !py-0 !text-[11px] font-mono max-w-[165px]"
+                  >
+                    <option value="all">All Centers ({centers.length})</option>
+                    {centers.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="font-mono text-[11px] px-2 py-1 rounded border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[var(--text-primary)]">
+                    {centers[0].name} Center
+                  </span>
+                )}
+              </div>
+            )}
             <GlobalSearch
               userId={authUser?.uid ?? null}
-              useOfflineDemo={!isFirebaseConfigured || useLocalDemo}
+              demoToken={demoSession?.token ?? null}
+              demoPersonaKey={demoSession?.persona.key ?? null}
+              useOfflineDemo={!demoSession && (!isFirebaseConfigured || useLocalDemo)}
               offlineDataset={
                 !isFirebaseConfigured || useLocalDemo
                   ? {
@@ -1649,6 +1977,49 @@ export default function App() {
           </div>
         </header>
 
+        {/* Visitor Demo Isolation Banner */}
+        {demoSession && (
+          <div className="bg-[var(--bg-secondary)] border-b border-[var(--border-primary)] px-3 sm:px-5 lg:px-6 xl:px-8 py-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] shrink-0">
+                <Sparkles className="w-3 h-3" />
+                Demo Mode
+              </span>
+              <span className="text-[var(--text-primary)] font-medium truncate">
+                {demoSession.persona.displayName} ({demoSession.persona.label})
+              </span>
+              <span className="text-[var(--text-muted)] hidden sm:inline">
+                · Scope: {demoSession.persona.centerSummary} · Sandbox data isolated from live production DB
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <label htmlFor="demo-persona-switch" className="sr-only">
+                Switch demo persona
+              </label>
+              <select
+                id="demo-persona-switch"
+                disabled={demoSwitching}
+                value={demoSession.persona.key}
+                onChange={(e) => void handleStartVisitorDemo(e.target.value as DemoPersonaKey)}
+                className="ciq-select !h-7 !py-0 !text-[11px] font-mono"
+              >
+                <option value="counselor">Switch: Counselor</option>
+                <option value="admin">Switch: Admin</option>
+                <option value="lead">Switch: Team Lead</option>
+                <option value="super_admin">Switch: Super Admin</option>
+              </select>
+              <button
+                type="button"
+                onClick={handleExitDemoMode}
+                className="ciq-btn-secondary !min-h-[28px] !px-2.5 !text-[11px]"
+              >
+                Exit Demo
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* Feedback Toast */}
         {toastMessage && (
           <div
@@ -1689,7 +2060,7 @@ export default function App() {
             onResetWorkspace={() => setActiveTab('copilot')}
             onSignOut={authUser ? () => void handleSignOut() : undefined}
           >
-          {isFirebaseConfigured && authUser && !workspaceLoaded && activeTab !== 'admin' ? (
+          {!demoSession && isFirebaseConfigured && authUser && !workspaceLoaded && activeTab !== 'admin' ? (
             dbError && students.length === 0 ? (
               <div className="ciq-card p-6 sm:p-8 max-w-lg mx-auto space-y-4 text-center">
                 <ShieldAlert className="w-8 h-8 mx-auto" style={{ color: 'var(--status-danger-text)' }} />
@@ -1746,6 +2117,17 @@ export default function App() {
               students={students}
               calls={calls}
               counselors={COUNSELORS}
+              centers={centers}
+              activeCenterId={activeCenterId}
+              tasks={tasks}
+              staffDirectory={staffDirectory}
+              currentUserUid={demoSession ? demoSession.persona.key : authUser?.uid ?? ''}
+              currentUserRole={currentRole}
+              canAssignTasks={canAssignTasks}
+              canManageTasks={canManageTasks}
+              onCreateTask={handleCreateTaskAction}
+              onUpdateTask={handleUpdateTaskAction}
+              onDeleteTask={handleDeleteTaskAction}
               selectedStudentId={selectedStudentId}
               onSelectStudent={setSelectedStudentId}
               onAddStudent={handleAddStudent}
@@ -1765,6 +2147,14 @@ export default function App() {
               students={students}
               calls={calls}
               counselors={COUNSELORS}
+              centers={centers}
+              tasks={tasks}
+              staffDirectory={staffDirectory}
+              activeCenterId={activeCenterId}
+              currentUserUid={demoSession ? demoSession.persona.key : authUser?.uid ?? ''}
+              canAssignTasks={canAssignTasks}
+              canManageTasks={canManageTasks}
+              onUpdateTask={handleUpdateTaskAction}
               onToggleCommitmentStatus={handleToggleCommitmentStatus}
               onOpenStudentDossier={(studentId) => {
                 setSelectedStudentId(studentId);
@@ -1778,6 +2168,9 @@ export default function App() {
               students={students}
               calls={calls}
               knowledgeBase={knowledgeBase}
+              centers={centers}
+              tasks={tasks}
+              activeCenterId={activeCenterId}
               onAddKnowledgeItem={handleAddKnowledgeItem}
               deepLinkCampus={deepLinkState.kbCampus}
               deepLinkSeq={deepLinkState.seq}
@@ -1812,6 +2205,7 @@ export default function App() {
                     session={adminSession}
                     onExitAdmin={() => setActiveTab('copilot')}
                     onToast={showToast}
+                    onCentersChanged={setCenters}
                     externalSection={deepLinkState.adminSection}
                     externalSearchTerm={deepLinkState.adminSearchTerm}
                     deepLinkSeq={deepLinkState.seq}
@@ -1869,7 +2263,7 @@ export default function App() {
       {/* Persistent Student-Wise Floating Notepad across all tabs */}
       <FloatingNotepad
         activeStudent={selectedStudent}
-        userId={authUser?.uid ?? null}
+        userId={demoSession ? null : authUser?.uid ?? null}
         externalOpenSignal={notepadOpenSignal}
         isMobileDrawerOpen={mobileMenuOpen}
       />

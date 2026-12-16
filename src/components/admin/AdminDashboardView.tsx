@@ -15,6 +15,7 @@ import {
   Loader2,
   Lock,
   Mail,
+  MapPin,
   Plus,
   RefreshCw,
   Search,
@@ -29,6 +30,13 @@ import {
   Users,
   UserX,
 } from 'lucide-react';
+import {
+  createCenter,
+  deleteCenterIfUnused,
+  fetchAuthorizedCenters,
+  updateCenter,
+} from '../../services/workspaceApi';
+import type { CenterRecord } from '../../types';
 import {
   AdminApiError,
   createInstitutionRecord,
@@ -66,6 +74,7 @@ import {
 import { formatAdminDate, RoleBadge, StatusBadge } from './AdminBadges';
 import {
   AddUserModal,
+  CenterModal,
   DeleteUserModal,
   DemoteAdminModal,
   EditUserModal,
@@ -79,6 +88,7 @@ type AdminSection =
   | 'overview'
   | 'users'
   | 'admins'
+  | 'centers'
   | 'institutions'
   | 'invitations'
   | 'audit'
@@ -89,6 +99,7 @@ interface AdminDashboardViewProps {
   session: AuthSessionInfo;
   onExitAdmin: () => void;
   onToast: (msg: string) => void;
+  onCentersChanged?: (centers: CenterRecord[]) => void;
   externalSection?: AdminSection;
   externalSearchTerm?: string;
   deepLinkSeq?: number;
@@ -100,6 +111,7 @@ export default function AdminDashboardView({
   session,
   onExitAdmin,
   onToast,
+  onCentersChanged,
   externalSection,
   externalSearchTerm,
   deepLinkSeq,
@@ -122,6 +134,7 @@ export default function AdminDashboardView({
             icon: ShieldCheck,
             allowed: can('admins.view') || session.role === 'super_admin',
           },
+          { id: 'centers', label: 'Centers Management', icon: MapPin, allowed: can('centers.view') || session.role === 'super_admin' },
           { id: 'institutions', label: 'Institutions', icon: Building2, allowed: can('institutions.view') },
           { id: 'invitations', label: 'Invitations', icon: Mail, allowed: can('users.view') },
           { id: 'audit', label: 'Activity Logs', icon: History, allowed: can('audit_logs.view') },
@@ -152,6 +165,7 @@ export default function AdminDashboardView({
 
   const [overview, setOverview] = useState<AdminDashboardOverview | null>(null);
   const [users, setUsers] = useState<ManagedUser[]>([]);
+  const [centers, setCenters] = useState<CenterRecord[]>([]);
   const [institutions, setInstitutions] = useState<InstitutionRecord[]>([]);
   const [invitations, setInvitations] = useState<InvitationRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
@@ -202,6 +216,10 @@ export default function AdminDashboardView({
     open: false,
     item: null,
   });
+  const [centerModalTarget, setCenterModalTarget] = useState<{ open: boolean; item: CenterRecord | null }>({
+    open: false,
+    item: null,
+  });
   const [reauthRetryFn, setReauthRetryFn] = useState<(() => Promise<void>) | null>(null);
   const [copiedInviteUrl, setCopiedInviteUrl] = useState<string | null>(null);
 
@@ -224,6 +242,9 @@ export default function AdminDashboardView({
           can('settings.manage') || session.role === 'super_admin'
             ? fetchPlatformSecuritySettings()
             : Promise.resolve(null),
+          can('centers.view') || session.role === 'super_admin'
+            ? fetchAuthorizedCenters()
+            : Promise.resolve([]),
         ]);
 
         const firstRejected = results.find((r) => r.status === 'rejected') as
@@ -264,6 +285,10 @@ export default function AdminDashboardView({
           setSecuritySettings(results[5].value);
           setSettingsDraft(results[5].value);
           setAllowedDomainsText(results[5].value.allowedDomains.join(', '));
+        }
+        if (results[6].status === 'fulfilled') {
+          setCenters(results[6].value);
+          onCentersChanged?.(results[6].value);
         }
       } finally {
         setLoading(false);
@@ -307,8 +332,9 @@ export default function AdminDashboardView({
     const roleRank: Record<PlatformRole, number> = {
       super_admin: 0,
       admin: 1,
-      counselor: 2,
-      viewer: 3,
+      lead: 2,
+      counselor: 3,
+      viewer: 4,
     };
 
     const sorted = [...list].sort((a, b) => {
@@ -689,6 +715,7 @@ export default function AdminDashboardView({
                   <option value="all">All Roles</option>
                   <option value="super_admin">Super Admin</option>
                   <option value="admin">Admin</option>
+                  <option value="lead">Team Lead</option>
                   <option value="counselor">Counselor</option>
                   <option value="viewer">Viewer</option>
                 </select>
@@ -1053,6 +1080,124 @@ export default function AdminDashboardView({
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {/* 3B. CENTERS MANAGEMENT */}
+          {section === 'centers' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-[var(--text-secondary)]">
+                  Manage counseling centers dynamically. Stable center IDs isolate leads, calls, tasks, notifications, and analytics.
+                </p>
+                {session.role === 'super_admin' && (
+                  <button
+                    type="button"
+                    onClick={() => setCenterModalTarget({ open: true, item: null })}
+                    className="ciq-btn-primary !min-h-[36px]"
+                  >
+                    <Plus className="w-4 h-4" />
+                    <span>Add Center</span>
+                  </button>
+                )}
+              </div>
+
+              {centers.length === 0 ? (
+                <div className="ciq-card p-8 text-center text-xs text-[var(--text-secondary)]">
+                  No counseling centers found. Super Admins can create a new center above.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {centers.map((c) => {
+                    const staffCount = users.filter((u) => u.centerIds?.includes(c.id)).length;
+                    return (
+                      <div key={c.id} className="ciq-card p-4 sm:p-5 space-y-3">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <h3 className="font-mono text-sm font-bold text-[var(--text-primary)] truncate">
+                              {c.name}
+                            </h3>
+                            <div className="font-mono text-[11px] text-[var(--text-muted)]">
+                              Code: {c.code} · ID: {c.id}
+                            </div>
+                          </div>
+                          <StatusBadge status={c.status} />
+                        </div>
+
+                        <div className="text-xs text-[var(--text-secondary)] space-y-1">
+                          <div>Location: <strong className="text-[var(--text-primary)]">{c.location}</strong></div>
+                          <div>Assigned Staff: <strong className="font-mono text-[var(--text-primary)]">{staffCount}</strong></div>
+                          {c.description && <p className="text-[11px] text-[var(--text-muted)]">{c.description}</p>}
+                          {(c.contactEmail || c.contactPhone) && (
+                            <div className="text-[11px]">
+                              Contact: {[c.contactEmail, c.contactPhone].filter(Boolean).join(' · ')}
+                            </div>
+                          )}
+                        </div>
+
+                        {(session.role === 'super_admin' || can('centers.edit')) && (
+                          <div className="flex flex-wrap gap-2 pt-2 border-t border-[var(--border-primary)]">
+                            <button
+                              type="button"
+                              onClick={() => setCenterModalTarget({ open: true, item: c })}
+                              className="ciq-btn-secondary !min-h-[32px] !text-[11px]"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              Edit Center
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void updateCenter(c.id, {
+                                  status: c.status === 'active' ? 'inactive' : 'active',
+                                })
+                                  .then(() => {
+                                    onToast(
+                                      c.status === 'active'
+                                        ? `Deactivated center ${c.name}.`
+                                        : `Activated center ${c.name}.`
+                                    );
+                                    void loadAll(true);
+                                  })
+                                  .catch((err) =>
+                                    onToast(err instanceof Error ? err.message : 'Unable to update center status.')
+                                  );
+                              }}
+                              className="ciq-btn-secondary !min-h-[32px] !text-[11px]"
+                            >
+                              {c.status === 'active' ? 'Deactivate' : 'Activate'}
+                            </button>
+                            {session.role === 'super_admin' && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  void deleteCenterIfUnused(c.id)
+                                    .then(() => {
+                                      onToast(`Removed unused center ${c.name}.`);
+                                      void loadAll(true);
+                                    })
+                                    .catch((err) =>
+                                      onToast(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Center has assigned users, leads, or tasks and cannot be deleted.'
+                                      )
+                                    );
+                                }}
+                                className="ciq-btn-ghost !min-h-[32px] !text-[11px]"
+                                style={{ color: 'var(--status-danger-text)' }}
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Archive
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -1610,12 +1755,14 @@ export default function AdminDashboardView({
       {showAddUser && (
         <AddUserModal
           institutions={institutions}
+          centers={centers}
           actorRole={session.role}
           actorInstitutionId={session.institutionId}
+          actorCenterIds={session.centerIds}
           onClose={() => setShowAddUser(false)}
           onSubmit={async (payload) => {
             const res = await createManagedUserOrInvite(payload);
-            onToast('Provisioning / invitation link generated.');
+            onToast('Staff user provisioned and activation workflow prepared.');
             await loadAll(true);
             return res;
           }}
@@ -1626,11 +1773,29 @@ export default function AdminDashboardView({
         <EditUserModal
           user={editUserTarget}
           institutions={institutions}
+          centers={centers}
           actorRole={session.role}
           onClose={() => setEditUserTarget(null)}
           onSubmit={async (patch) => {
             await updateManagedUser(editUserTarget.uid, patch);
             onToast(`Updated ${editUserTarget.email}.`);
+            await loadAll(true);
+          }}
+        />
+      )}
+
+      {centerModalTarget.open && (
+        <CenterModal
+          initial={centerModalTarget.item}
+          onClose={() => setCenterModalTarget({ open: false, item: null })}
+          onSubmit={async (payload) => {
+            if (centerModalTarget.item) {
+              await updateCenter(centerModalTarget.item.id, payload);
+              onToast(`Updated center ${payload.name}.`);
+            } else {
+              await createCenter(payload);
+              onToast(`Created center ${payload.name} (${payload.code}).`);
+            }
             await loadAll(true);
           }}
         />

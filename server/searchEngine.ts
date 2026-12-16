@@ -2,6 +2,11 @@ import { getFirestore } from 'firebase-admin/firestore';
 import { getFirebaseAdminApp, hasAdminServiceAccountCredentials, type AuthenticatedUser } from './auth.js';
 import { hasPermission } from './permissions.js';
 import {
+  listAuthorizedCenters,
+  listAuthorizedLeadsAndCalls,
+  listAuthorizedTasks,
+} from './workspaceStore.js';
+import {
   searchWorkspaceDataset,
   type SearchableInstitutionRecord,
   type SearchableUserRecord,
@@ -106,42 +111,55 @@ export async function executeUniversalSearch(
   const db = getFirestore(getFirebaseAdminApp());
   const userWorkspaceRef = db.collection('users').doc(actor.uid);
 
-  const [studentsSnap, callsSnap, notificationsSnap, kbSnap, usersSnap, institutionsSnap] =
-    await Promise.all([
-      userWorkspaceRef.collection('students').limit(500).get(),
-      userWorkspaceRef.collection('calls').limit(400).get(),
-      userWorkspaceRef.collection('notifications').limit(300).get(),
-      userWorkspaceRef.collection('knowledgeBase').limit(200).get(),
-      canViewUsers
-        ? actor.role === 'super_admin'
-          ? db.collection('users').limit(300).get()
-          : actor.institutionId
-          ? db.collection('users').where('institutionId', '==', actor.institutionId).limit(300).get()
-          : Promise.resolve(null)
-        : Promise.resolve(null),
-      canViewInstitutions
-        ? actor.role === 'super_admin'
-          ? db.collection('institutions').limit(150).get()
-          : actor.institutionId
-          ? db.collection('institutions').where('id', '==', actor.institutionId).limit(10).get()
-          : Promise.resolve(null)
-        : Promise.resolve(null),
-    ]);
+  const [
+    sharedWorkspace,
+    authorizedTasks,
+    authorizedCenters,
+    legacyStudentsSnap,
+    notificationsSnap,
+    kbSnap,
+    usersSnap,
+    institutionsSnap,
+  ] = await Promise.all([
+    listAuthorizedLeadsAndCalls(actor).catch(() => ({ leads: [], calls: [] })),
+    listAuthorizedTasks(actor).catch(() => []),
+    listAuthorizedCenters(actor).catch(() => []),
+    userWorkspaceRef.collection('students').limit(500).get(),
+    userWorkspaceRef.collection('notifications').limit(300).get(),
+    userWorkspaceRef.collection('knowledgeBase').limit(200).get(),
+    canViewUsers
+      ? actor.role === 'super_admin'
+        ? db.collection('users').limit(300).get()
+        : actor.institutionId
+        ? db.collection('users').where('institutionId', '==', actor.institutionId).limit(300).get()
+        : Promise.resolve(null)
+      : Promise.resolve(null),
+    canViewInstitutions
+      ? actor.role === 'super_admin'
+        ? db.collection('institutions').limit(150).get()
+        : actor.institutionId
+        ? db.collection('institutions').where('id', '==', actor.institutionId).limit(10).get()
+        : Promise.resolve(null)
+      : Promise.resolve(null),
+  ]);
 
-  const students: StudentProfile[] = studentsSnap.docs.map((doc) => {
-    const data = doc.data() as StudentProfile;
-    const migratedCampus =
-      data.campus === ('Delhi NCR' as string)
-        ? doc.id === 'STU-105'
-          ? 'Lucknow'
-          : 'Noida'
-        : normalizeCampus(data.campus);
-    return {
-      ...data,
-      id: doc.id,
-      campus: migratedCampus,
-    };
-  });
+  const students: StudentProfile[] =
+    sharedWorkspace.leads.length > 0
+      ? sharedWorkspace.leads
+      : legacyStudentsSnap.docs.map((doc) => {
+          const data = doc.data() as StudentProfile;
+          const migratedCampus =
+            data.campus === ('Delhi NCR' as string)
+              ? doc.id === 'STU-105'
+                ? 'Lucknow'
+                : 'Noida'
+              : normalizeCampus(data.campus);
+          return {
+            ...data,
+            id: doc.id,
+            campus: migratedCampus,
+          };
+        });
 
   const studentNameById = new Map<string, string>();
   for (const s of students) {
@@ -149,24 +167,11 @@ export async function executeUniversalSearch(
   }
 
   const notes = await fetchNotesForStudents(
-    studentsSnap.docs.map((d) => d.ref),
+    legacyStudentsSnap.docs.map((d) => d.ref),
     studentNameById
   );
 
-  const calls: CallRecord[] = callsSnap.docs.map((doc) => {
-    const data = doc.data() as CallRecord;
-    const migratedCampus =
-      data.campus === ('Delhi NCR' as string)
-        ? doc.id === 'CALL-504'
-          ? 'Lucknow'
-          : 'Noida'
-        : normalizeCampus(data.campus);
-    return {
-      ...data,
-      id: doc.id,
-      campus: migratedCampus,
-    };
-  });
+  const calls: CallRecord[] = sharedWorkspace.calls;
 
   const notifications: AppNotification[] = notificationsSnap.docs.map((doc) => {
     const data = doc.data() as AppNotification;
@@ -198,12 +203,12 @@ export async function executeUniversalSearch(
         const d = doc.data() as Record<string, unknown>;
         return {
           uid: doc.id,
-          name: typeof d.name === 'string' ? d.name : '',
+          name: typeof d.displayName === 'string' ? d.displayName : typeof d.name === 'string' ? d.name : '',
           email: typeof d.email === 'string' ? d.email : '',
           role: typeof d.role === 'string' ? d.role : 'counselor',
           institutionId: typeof d.institutionId === 'string' ? d.institutionId : null,
           institutionName: typeof d.institutionName === 'string' ? d.institutionName : null,
-          isDisabled: Boolean(d.isDisabled),
+          isDisabled: d.status === 'disabled' || Boolean(d.isDisabled),
         };
       })
     : undefined;
@@ -232,6 +237,8 @@ export async function executeUniversalSearch(
     students,
     notes,
     calls,
+    tasks: authorizedTasks,
+    centers: authorizedCenters,
     notifications,
     knowledgeBase,
     users,

@@ -36,6 +36,8 @@ import { splitHighlightSegments } from '../utils/searchMatcher';
 
 interface GlobalSearchProps {
   userId: string | null;
+  demoToken?: string | null;
+  demoPersonaKey?: string | null;
   useOfflineDemo: boolean;
   offlineDataset?: SearchRequestParams['offlineDataset'];
   onNavigateTarget: (target: SearchDeepLinkTarget) => void;
@@ -85,6 +87,8 @@ function HighlightedText({ text, query }: { text: string; query: string }) {
 
 export default function GlobalSearch({
   userId,
+  demoToken,
+  demoPersonaKey,
   useOfflineDemo,
   offlineDataset,
   onNavigateTarget,
@@ -188,6 +192,8 @@ export default function GlobalSearch({
         limit: PAGE_LIMIT,
         offset: 0,
         signal: controller.signal,
+        demoToken,
+        demoPersonaKey,
         useOfflineDemo,
         offlineDataset,
       })
@@ -214,7 +220,7 @@ export default function GlobalSearch({
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [query, activeCategory, isOpen, useOfflineDemo, offlineDataset]);
+  }, [query, activeCategory, isOpen, demoToken, demoPersonaKey, useOfflineDemo, offlineDataset]);
 
   const handleLoadMore = useCallback(() => {
     if (!response || !response.hasMore || loadingMore) return;
@@ -228,6 +234,8 @@ export default function GlobalSearch({
       category: activeCategory,
       limit: PAGE_LIMIT,
       offset: nextOffset,
+      demoToken,
+      demoPersonaKey,
       useOfflineDemo,
       offlineDataset,
     })
@@ -247,7 +255,7 @@ export default function GlobalSearch({
       .catch(() => {
         setLoadingMore(false);
       });
-  }, [response, loadingMore, query, activeCategory, useOfflineDemo, offlineDataset]);
+  }, [response, loadingMore, query, activeCategory, demoToken, demoPersonaKey, useOfflineDemo, offlineDataset]);
 
   // Flat ordered results list matching grouped display order so keyboard Up/Down matches visual order
   const orderedGrouped = useMemo(() => {

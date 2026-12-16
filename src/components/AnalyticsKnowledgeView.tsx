@@ -1,48 +1,82 @@
 import { useEffect, useMemo, useState } from 'react';
 import { BookOpen, Plus, X } from 'lucide-react';
-import { APPROVED_CAMPUSES, type CallRecord, type Campus, type KnowledgeBaseItem, type StudentProfile } from '../types';
+import {
+  APPROVED_CAMPUSES,
+  campusToCenterId,
+  type CallRecord,
+  type Campus,
+  type CenterRecord,
+  type KnowledgeBaseItem,
+  type StudentProfile,
+  type TaskRecord,
+} from '../types';
 
 interface AnalyticsKnowledgeViewProps {
   students: StudentProfile[];
   calls: CallRecord[];
   knowledgeBase: KnowledgeBaseItem[];
+  centers?: CenterRecord[];
+  tasks?: TaskRecord[];
+  activeCenterId?: string;
   onAddKnowledgeItem: (item: Omit<KnowledgeBaseItem, 'id' | 'updatedAt'>) => void;
   deepLinkCampus?: string | null;
   deepLinkSeq?: number;
 }
 
-const CAMPUSES: Campus[] = [...APPROVED_CAMPUSES];
-
 export default function AnalyticsKnowledgeView({
   students,
   calls,
   knowledgeBase,
+  centers,
+  tasks = [],
+  activeCenterId,
   onAddKnowledgeItem,
   deepLinkCampus,
   deepLinkSeq,
 }: AnalyticsKnowledgeViewProps) {
+  const availableCenters = useMemo(() => {
+    if (centers && centers.length > 0) {
+      return centers.filter((c) => c.status === 'active');
+    }
+    return APPROVED_CAMPUSES.map((name) => ({
+      id: campusToCenterId(name),
+      name,
+    }));
+  }, [centers]);
+
+  const campusNames = useMemo(() => availableCenters.map((c) => c.name), [availableCenters]);
   const [kbCampusFilter, setKbCampusFilter] = useState<'All' | Campus | 'All Campuses'>('All');
 
   useEffect(() => {
     if (!deepLinkSeq || !deepLinkCampus) return;
     if (
       deepLinkCampus === 'All' ||
-      APPROVED_CAMPUSES.includes(deepLinkCampus as Campus) ||
-      deepLinkCampus === 'All Campuses'
+      deepLinkCampus === 'All Campuses' ||
+      campusNames.includes(deepLinkCampus)
     ) {
-      setKbCampusFilter(deepLinkCampus as 'All' | Campus | 'All Campuses');
+      setKbCampusFilter(deepLinkCampus);
     }
-  }, [deepLinkCampus, deepLinkSeq]);
+  }, [deepLinkCampus, deepLinkSeq, campusNames]);
   const [showAddForm, setShowAddForm] = useState(false);
   const [newTitle, setNewTitle] = useState('');
   const [newCampus, setNewCampus] = useState<Campus | 'All Campuses'>('All Campuses');
   const [newCategory, setNewCategory] = useState<KnowledgeBaseItem['category']>('Fees');
   const [newContent, setNewContent] = useState('');
 
-  // Compute Top Objections dynamically across all analyzed calls
+  const scopedCalls = useMemo(() => {
+    if (!activeCenterId || activeCenterId === 'all') return calls;
+    return calls.filter((c) => (c.centerId || campusToCenterId(c.campus)) === activeCenterId);
+  }, [calls, activeCenterId]);
+
+  const scopedStudents = useMemo(() => {
+    if (!activeCenterId || activeCenterId === 'all') return students;
+    return students.filter((s) => (s.centerId || campusToCenterId(s.campus)) === activeCenterId);
+  }, [students, activeCenterId]);
+
+  // Compute Top Objections dynamically across scoped analyzed calls
   const objectionBreakdown = useMemo(() => {
     const counts = new Map<string, { topic: string; count: number; highCount: number }>();
-    for (const call of calls) {
+    for (const call of scopedCalls) {
       for (const concern of call.concernsAndObjections) {
         const key = concern.topic.trim();
         const existing = counts.get(key) ?? { topic: key, count: 0, highCount: 0 };
@@ -54,22 +88,31 @@ export default function AnalyticsKnowledgeView({
     const list = Array.from(counts.values()).sort((a, b) => b.count - a.count);
     const maxCount = list[0]?.count ?? 1;
     return { list: list.slice(0, 6), maxCount, total: list.reduce((s, x) => s + x.count, 0) };
-  }, [calls]);
+  }, [scopedCalls]);
 
   // Multi-centre breakdown
   const centreMetrics = useMemo(() => {
-    return CAMPUSES.map((campus) => {
-      const cStudents = students.filter((s) => s.campus === campus);
-      const cCalls = calls.filter((c) => c.campus === campus);
+    return availableCenters.map((center) => {
+      const cStudents = scopedStudents.filter(
+        (s) => (s.centerId || campusToCenterId(s.campus)) === center.id || s.campus === center.name
+      );
+      const cCalls = scopedCalls.filter(
+        (c) => (c.centerId || campusToCenterId(c.campus)) === center.id || c.campus === center.name
+      );
+      const cOpenTasks = tasks.filter(
+        (t) => t.centerId === center.id && t.status !== 'completed'
+      ).length;
       const hot = cStudents.filter((s) => s.leadStatus === 'Hot').length;
       const warm = cStudents.filter((s) => s.leadStatus === 'Warm').length;
       const cold = cStudents.filter((s) => s.leadStatus === 'Cold').length;
       const atRisk = cStudents.filter((s) => s.atRiskFlag).length;
       const hinglishCalls = cCalls.filter((c) => c.detectedLanguage.toLowerCase().includes('hinglish')).length;
       return {
-        campus,
+        centerId: center.id,
+        campus: center.name,
         totalStudents: cStudents.length,
         totalCalls: cCalls.length,
+        openTasks: cOpenTasks,
         hot,
         warm,
         cold,
@@ -77,7 +120,7 @@ export default function AnalyticsKnowledgeView({
         hinglishPct: cCalls.length ? Math.round((hinglishCalls / cCalls.length) * 100) : 0,
       };
     });
-  }, [students, calls]);
+  }, [availableCenters, scopedStudents, scopedCalls, tasks]);
 
   const filteredKb = useMemo(() => {
     if (kbCampusFilter === 'All') return knowledgeBase;
@@ -229,8 +272,8 @@ export default function AnalyticsKnowledgeView({
               aria-label="Filter knowledge base by campus"
               className="ciq-select flex-1 sm:flex-initial min-w-0"
             >
-              <option value="All">All Campuses ({knowledgeBase.length})</option>
-              {CAMPUSES.map((c) => (
+              <option value="All">All Centers ({knowledgeBase.length})</option>
+              {campusNames.map((c) => (
                 <option key={c} value={c}>
                   {c}
                 </option>
@@ -264,7 +307,7 @@ export default function AnalyticsKnowledgeView({
                   className="ciq-select w-full"
                 >
                   <option value="All Campuses">All Campuses</option>
-                  {CAMPUSES.map((c) => (
+                  {campusNames.map((c) => (
                     <option key={c} value={c}>
                       {c}
                     </option>

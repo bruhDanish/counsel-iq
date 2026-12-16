@@ -1,12 +1,37 @@
-import { useMemo } from 'react';
-import { AlertTriangle, Check, Clock, ArrowUpRight } from 'lucide-react';
-import type { CallRecord, CounselorProfile, StudentProfile } from '../types';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, Check, Clock, ArrowUpRight, ListTodo, CheckCircle2 } from 'lucide-react';
+import {
+  campusToCenterId,
+  type CallRecord,
+  type CenterRecord,
+  type CounselorProfile,
+  type StudentProfile,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
+} from '../types';
+import type { StaffDirectoryMember } from '../services/workspaceApi';
 import { computeUserInitials } from '../utils/userIdentity';
 
 interface SuccessRadarViewProps {
   students: StudentProfile[];
   calls: CallRecord[];
   counselors: CounselorProfile[];
+  centers?: CenterRecord[];
+  tasks?: TaskRecord[];
+  staffDirectory?: StaffDirectoryMember[];
+  activeCenterId?: string;
+  currentUserUid?: string;
+  canAssignTasks?: boolean;
+  canManageTasks?: boolean;
+  onUpdateTask?: (
+    taskId: string,
+    patch: {
+      status?: TaskStatus;
+      assignedToUid?: string;
+      priority?: TaskPriority;
+    }
+  ) => Promise<void>;
   onToggleCommitmentStatus: (callId: string, commitmentId: string) => void;
   onOpenStudentDossier: (studentId: string) => void;
 }
@@ -15,9 +40,54 @@ export default function SuccessRadarView({
   students,
   calls,
   counselors,
+  centers = [],
+  tasks = [],
+  staffDirectory = [],
+  activeCenterId,
+  currentUserUid = '',
+  canAssignTasks = false,
+  canManageTasks = true,
+  onUpdateTask,
   onToggleCommitmentStatus,
   onOpenStudentDossier,
 }: SuccessRadarViewProps) {
+  const [taskCenterFilter, setTaskCenterFilter] = useState<string>('all');
+  const [taskCounselorFilter, setTaskCounselorFilter] = useState<string>('all');
+  const [taskPriorityFilter, setTaskPriorityFilter] = useState<'all' | TaskPriority>('all');
+  const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | TaskStatus>('all');
+  const [taskDueFilter, setTaskDueFilter] = useState<string>('');
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+
+  const scopedStudents = useMemo(() => {
+    if (!activeCenterId || activeCenterId === 'all') return students;
+    return students.filter((s) => (s.centerId || campusToCenterId(s.campus)) === activeCenterId);
+  }, [students, activeCenterId]);
+
+  const scopedCalls = useMemo(() => {
+    if (!activeCenterId || activeCenterId === 'all') return calls;
+    return calls.filter((c) => (c.centerId || campusToCenterId(c.campus)) === activeCenterId);
+  }, [calls, activeCenterId]);
+
+  const scopedTasks = useMemo(() => {
+    return tasks.filter((t) => {
+      if (activeCenterId && activeCenterId !== 'all' && t.centerId !== activeCenterId) return false;
+      if (taskCenterFilter !== 'all' && t.centerId !== taskCenterFilter) return false;
+      if (taskCounselorFilter !== 'all' && t.assignedToUid !== taskCounselorFilter) return false;
+      if (taskPriorityFilter !== 'all' && t.priority !== taskPriorityFilter) return false;
+      if (taskStatusFilter !== 'all' && t.status !== taskStatusFilter) return false;
+      if (taskDueFilter && t.dueDate !== taskDueFilter) return false;
+      return true;
+    });
+  }, [
+    tasks,
+    activeCenterId,
+    taskCenterFilter,
+    taskCounselorFilter,
+    taskPriorityFilter,
+    taskStatusFilter,
+    taskDueFilter,
+  ]);
+
   const openCommitments = useMemo(() => {
     const items: Array<{
       callId: string;
@@ -32,8 +102,8 @@ export default function SuccessRadarView({
       status: 'Pending' | 'Overdue';
     }> = [];
 
-    for (const call of calls) {
-      const student = students.find((s) => s.id === call.studentId);
+    for (const call of scopedCalls) {
+      const student = scopedStudents.find((s) => s.id === call.studentId);
       if (!student) continue;
       for (const cm of call.commitments) {
         if (cm.status === 'Completed') continue;
@@ -53,22 +123,22 @@ export default function SuccessRadarView({
     }
 
     return items.sort((a, b) => (a.status === 'Overdue' ? -1 : b.status === 'Overdue' ? 1 : 0));
-  }, [calls, students]);
+  }, [scopedCalls, scopedStudents]);
 
   const atRiskStudents = useMemo(
-    () => students.filter((st) => st.atRiskFlag),
-    [students]
+    () => scopedStudents.filter((st) => st.atRiskFlag),
+    [scopedStudents]
   );
 
   const counselorStats = useMemo(() => {
     const knownNames = new Set(counselors.map((c) => c.name));
     const extraNames = Array.from(
-      new Set(calls.map((c) => c.counselorName).filter((n) => n && !knownNames.has(n)))
+      new Set(scopedCalls.map((c) => c.counselorName).filter((n) => n && !knownNames.has(n)))
     );
     const allProfiles: CounselorProfile[] = [
       ...counselors,
       ...extraNames.map((name) => {
-        const matchingCall = calls.find((c) => c.counselorName === name);
+        const matchingCall = scopedCalls.find((c) => c.counselorName === name);
         return {
           name,
           initials: computeUserInitials(name),
@@ -81,7 +151,7 @@ export default function SuccessRadarView({
     ];
 
     return allProfiles.map((c) => {
-      const myCalls = calls.filter((call) => call.counselorName === c.name);
+      const myCalls = scopedCalls.filter((call) => call.counselorName === c.name);
       const count = myCalls.length;
       const avgTalk = count
         ? Math.round(myCalls.reduce((sum, item) => sum + item.talkToListenRatio, 0) / count)
@@ -110,7 +180,7 @@ export default function SuccessRadarView({
         overdueCount,
       };
     });
-  }, [counselors, calls]);
+  }, [counselors, scopedCalls]);
 
   const overdueTotal = openCommitments.filter((i) => i.status === 'Overdue').length;
 
@@ -394,6 +464,193 @@ export default function SuccessRadarView({
             </tbody>
           </table>
         </div>
+      </section>
+
+      {/* Assigned Counselor Tasks Board with Multi-Filter */}
+      <section className="ciq-card overflow-hidden">
+        <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
+          <div className="flex items-center gap-2 min-w-0">
+            <ListTodo className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
+            <div>
+              <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                Counselor Task Queue ({scopedTasks.length})
+              </h2>
+              <p className="text-[12px] text-[var(--text-secondary)]">
+                Filter assigned follow-ups and admission tasks by center, counselor, priority, status, and due date.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {centers.length > 0 && (
+              <select
+                aria-label="Filter tasks by center"
+                value={taskCenterFilter}
+                onChange={(e) => setTaskCenterFilter(e.target.value)}
+                className="ciq-select !h-8 !text-[11px]"
+              >
+                <option value="all">All Centers</option>
+                {centers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            {staffDirectory.length > 0 && (
+              <select
+                aria-label="Filter tasks by counselor"
+                value={taskCounselorFilter}
+                onChange={(e) => setTaskCounselorFilter(e.target.value)}
+                className="ciq-select !h-8 !text-[11px]"
+              >
+                <option value="all">All Staff</option>
+                {staffDirectory.map((m) => (
+                  <option key={m.uid} value={m.uid}>
+                    {m.name}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <select
+              aria-label="Filter tasks by priority"
+              value={taskPriorityFilter}
+              onChange={(e) => setTaskPriorityFilter(e.target.value as 'all' | TaskPriority)}
+              className="ciq-select !h-8 !text-[11px]"
+            >
+              <option value="all">All Priorities</option>
+              <option value="urgent">Urgent</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+
+            <select
+              aria-label="Filter tasks by status"
+              value={taskStatusFilter}
+              onChange={(e) => setTaskStatusFilter(e.target.value as 'all' | TaskStatus)}
+              className="ciq-select !h-8 !text-[11px]"
+            >
+              <option value="all">All Statuses</option>
+              <option value="overdue">Overdue</option>
+              <option value="pending">Pending</option>
+              <option value="in_progress">In Progress</option>
+              <option value="completed">Completed</option>
+            </select>
+
+            <input
+              type="date"
+              aria-label="Filter tasks by due date"
+              value={taskDueFilter}
+              onChange={(e) => setTaskDueFilter(e.target.value)}
+              className="ciq-input !h-8 !text-[11px] w-auto"
+            />
+          </div>
+        </div>
+
+        {scopedTasks.length === 0 ? (
+          <div className="p-8 text-center text-[13px] text-[var(--text-secondary)]">
+            No tasks match the active filters. Assign tasks inside any Student Profile dossier.
+          </div>
+        ) : (
+          <div className="divide-y divide-[var(--border-primary)]">
+            {scopedTasks.map((task) => {
+              const canEdit =
+                canAssignTasks || (canManageTasks && task.assignedToUid === currentUserUid);
+              const centerLabel =
+                centers.find((c) => c.id === task.centerId)?.name ?? task.centerId;
+              const isDone = task.status === 'completed';
+
+              return (
+                <div
+                  key={task.id}
+                  className="px-4 sm:px-6 py-3.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onOpenStudentDossier(task.studentId)}
+                        className={`text-[13px] font-semibold hover:underline text-left ${
+                          isDone ? 'line-through text-[var(--text-muted)]' : 'text-[var(--text-primary)]'
+                        }`}
+                      >
+                        {task.title}
+                      </button>
+                      <span className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded border border-[var(--border-primary)] bg-[var(--bg-secondary)]">
+                        {task.priority}
+                      </span>
+                      <span
+                        className="font-mono text-[10px] uppercase px-1.5 py-0.5 rounded border"
+                        style={
+                          task.status === 'overdue'
+                            ? {
+                                backgroundColor: 'var(--status-danger-bg)',
+                                borderColor: 'var(--status-danger-border)',
+                                color: 'var(--status-danger-text)',
+                              }
+                            : task.status === 'completed'
+                              ? {
+                                  backgroundColor: 'var(--status-success-bg)',
+                                  borderColor: 'var(--status-success-border)',
+                                  color: 'var(--status-success-text)',
+                                }
+                              : {
+                                  backgroundColor: 'var(--bg-secondary)',
+                                  borderColor: 'var(--border-primary)',
+                                  color: 'var(--text-secondary)',
+                                }
+                        }
+                      >
+                        {task.status.replace('_', ' ')}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[11px] text-[var(--text-muted)] flex flex-wrap gap-x-3 gap-y-0.5">
+                      <span>Student: {task.studentName}</span>
+                      <span>Center: {centerLabel}</span>
+                      <span>Assignee: {task.assignedToName}</span>
+                      <span>
+                        Due: {task.dueDate}
+                        {task.dueTime ? ` ${task.dueTime}` : ''}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    {onUpdateTask && canEdit && !isDone && (
+                      <button
+                        type="button"
+                        disabled={busyTaskId === task.id}
+                        onClick={async () => {
+                          setBusyTaskId(task.id);
+                          try {
+                            await onUpdateTask(task.id, { status: 'completed' });
+                          } finally {
+                            setBusyTaskId(null);
+                          }
+                        }}
+                        className="ciq-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
+                      >
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        Mark Completed
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => onOpenStudentDossier(task.studentId)}
+                      className="ciq-btn-ghost !min-h-[30px] !px-2.5 !text-[11px]"
+                    >
+                      Open Lead
+                      <ArrowUpRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
       </section>
     </div>
   );

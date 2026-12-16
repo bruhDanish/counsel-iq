@@ -43,7 +43,7 @@ export function RoleBadge({
 
   return (
     <span className="inline-flex items-center gap-1 font-mono text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border border-[var(--border-primary)] bg-[var(--bg-secondary)] text-[var(--text-secondary)] whitespace-nowrap">
-      {role === 'viewer' ? 'Viewer' : 'Counselor'}
+      {role === 'lead' ? 'Team Lead' : role === 'viewer' ? 'Viewer' : 'Counselor'}
     </span>
   );
 }

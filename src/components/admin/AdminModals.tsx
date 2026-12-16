@@ -6,17 +6,22 @@ import {
 } from 'firebase/auth';
 import {
   AlertTriangle,
+  Building2,
   Check,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Loader2,
   Lock,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   UserPlus,
   X,
 } from 'lucide-react';
 import { auth, googleProvider } from '../../lib/firebase';
+import type { CenterRecord } from '../../types';
 import {
   ADMIN_PERMISSION_META,
   type AdminPermission,
@@ -193,49 +198,111 @@ export function ReauthModal({
   );
 }
 
+function generateTemporaryPassword(): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!@#$';
+  const arr = new Uint32Array(12);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (n) => chars[n % chars.length]).join('') + '9aA!';
+}
+
 export function AddUserModal({
   institutions,
+  centers,
   actorRole,
   actorInstitutionId,
+  actorCenterIds = [],
   onClose,
   onSubmit,
 }: {
   institutions: InstitutionRecord[];
+  centers: CenterRecord[];
   actorRole: PlatformRole;
   actorInstitutionId: string | null;
+  actorCenterIds?: string[];
   onClose: () => void;
   onSubmit: (payload: {
     name: string;
     email: string;
+    temporaryPassword?: string;
     institutionId: string | null;
+    centerIds: string[];
+    primaryCenterId: string | null;
+    designation?: string;
+    phone?: string;
     role: PlatformRole;
     permissions?: AdminPermission[];
     provisionMethod: 'invite' | 'direct';
-  }) => Promise<{ inviteUrl: string | null }>;
+  }) => Promise<{
+    inviteUrl: string | null;
+    activationUrl?: string | null;
+    emailDeliveryStatus?: 'sent' | 'not_configured' | 'failed';
+  }>;
 }) {
+  const assignableCenters = centers.filter(
+    (c) => c.status === 'active' && (actorRole === 'super_admin' || actorCenterIds.includes(c.id))
+  );
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [temporaryPassword, setTemporaryPassword] = useState(() => generateTemporaryPassword());
+  const [showTempPw, setShowTempPw] = useState(false);
   const [institutionId, setInstitutionId] = useState<string>(actorInstitutionId ?? '');
+  const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>(() =>
+    assignableCenters[0]?.id ? [assignableCenters[0].id] : []
+  );
+  const [designation, setDesignation] = useState('');
+  const [phone, setPhone] = useState('');
   const [role, setRole] = useState<PlatformRole>('counselor');
-  const [provisionMethod, setProvisionMethod] = useState<'invite' | 'direct'>('invite');
+  const [provisionMethod, setProvisionMethod] = useState<'invite' | 'direct'>('direct');
+  const [reviewStep, setReviewStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [generatedLink, setGeneratedLink] = useState<string | null>(null);
+  const [provisionResult, setProvisionResult] = useState<{
+    link: string | null;
+    emailDeliveryStatus?: 'sent' | 'not_configured' | 'failed';
+  } | null>(null);
   const [copied, setCopied] = useState(false);
+
+  const toggleCenter = (id: string) => {
+    setSelectedCenterIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+
+    if (selectedCenterIds.length === 0) {
+      setError('Assign at least one counseling center.');
+      return;
+    }
+    if (provisionMethod === 'direct' && temporaryPassword.trim().length < 8) {
+      setError('Temporary password must be at least 8 characters long.');
+      return;
+    }
+    if (!reviewStep) {
+      setReviewStep(true);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const res = await onSubmit({
         name: name.trim(),
         email: email.trim(),
+        ...(provisionMethod === 'direct' ? { temporaryPassword: temporaryPassword.trim() } : {}),
         institutionId: institutionId || null,
+        centerIds: selectedCenterIds,
+        primaryCenterId: selectedCenterIds[0] ?? null,
+        designation: designation.trim() || undefined,
+        phone: phone.trim() || undefined,
         role,
         provisionMethod,
       });
-      setGeneratedLink(res.inviteUrl ?? null);
+      setProvisionResult({
+        link: res.activationUrl ?? res.inviteUrl ?? null,
+        emailDeliveryStatus: res.emailDeliveryStatus,
+      });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to provision user.');
     } finally {
@@ -245,11 +312,11 @@ export function AddUserModal({
 
   return (
     <ModalShell
-      title="Provision or Invite User"
-      subtitle="Issues a cryptographically signed single-use onboarding link—never stores plaintext passwords."
+      title="Provision or Invite Staff User"
+      subtitle="Admin-only provisioning with mandatory first-login password update and center isolation."
       onClose={onClose}
     >
-      {generatedLink ? (
+      {provisionResult ? (
         <div className="space-y-4">
           <div
             className="p-3.5 rounded-[8px] border text-xs space-y-2"
@@ -260,39 +327,46 @@ export function AddUserModal({
             }}
           >
             <p className="font-mono font-bold">
-              {provisionMethod === 'invite'
-                ? 'Invitation created and logged'
-                : 'Account created with password-setup link'}
+              {provisionMethod === 'direct'
+                ? 'Firebase account & profile provisioned'
+                : 'Invitation created and logged'}
             </p>
             <p>
-              Share this single-use link securely with <strong>{email}</strong>. Role and institution assignments are cryptographically enforced server-side.
+              <strong>{email}</strong> has been assigned role{' '}
+              <code>{role === 'lead' ? 'Team Lead' : role}</code> across{' '}
+              <strong>{selectedCenterIds.length}</strong> center(s).{' '}
+              {provisionResult.emailDeliveryStatus === 'sent'
+                ? 'Invitation email dispatched automatically.'
+                : 'Mail delivery is not configured in env vars — share the secure activation link below (never email passwords in plaintext).'}
             </p>
           </div>
-          <div className="space-y-1.5">
-            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-              SINGLE-USE LINK
-            </label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                readOnly
-                value={generatedLink}
-                className="ciq-input flex-1 font-mono text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  void navigator.clipboard.writeText(generatedLink);
-                  setCopied(true);
-                  setTimeout(() => setCopied(false), 1800);
-                }}
-                className="ciq-btn-secondary shrink-0"
-              >
-                {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
-                <span>{copied ? 'Copied' : 'Copy'}</span>
-              </button>
+          {provisionResult.link && (
+            <div className="space-y-1.5">
+              <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                SINGLE-USE ACTIVATION / INVITATION LINK
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={provisionResult.link}
+                  className="ciq-input flex-1 font-mono text-xs"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(provisionResult.link!);
+                    setCopied(true);
+                    setTimeout(() => setCopied(false), 1800);
+                  }}
+                  className="ciq-btn-secondary shrink-0"
+                >
+                  {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
+                  <span>{copied ? 'Copied' : 'Copy'}</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
           <div className="flex justify-end pt-2">
             <button type="button" onClick={onClose} className="ciq-btn-primary">
               Done
@@ -314,120 +388,254 @@ export function AddUserModal({
             </div>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-                FULL NAME
-              </label>
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                className="ciq-input w-full"
-                placeholder="Aarav Kulkarni"
-              />
+          {reviewStep ? (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] space-y-2 text-xs">
+                <div className="font-mono font-bold text-[var(--text-primary)] uppercase">
+                  Review Account Provisioning Details
+                </div>
+                <dl className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                  <div>
+                    <dt className="font-mono text-[10px] text-[var(--text-muted)]">FULL NAME</dt>
+                    <dd className="font-semibold text-[var(--text-primary)]">{name}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-mono text-[10px] text-[var(--text-muted)]">EMAIL</dt>
+                    <dd className="font-mono text-[var(--text-primary)] break-all">{email}</dd>
+                  </div>
+                  <div>
+                    <dt className="font-mono text-[10px] text-[var(--text-muted)]">ROLE</dt>
+                    <dd className="font-mono font-bold text-[var(--text-primary)]">
+                      {role === 'lead' ? 'Team Lead' : role}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="font-mono text-[10px] text-[var(--text-muted)]">CENTERS</dt>
+                    <dd className="text-[var(--text-primary)]">
+                      {assignableCenters
+                        .filter((c) => selectedCenterIds.includes(c.id))
+                        .map((c) => c.name)
+                        .join(', ')}
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setReviewStep(false)}
+                  disabled={submitting}
+                  className="ciq-btn-secondary"
+                >
+                  Back to Edit
+                </button>
+                <button type="submit" disabled={submitting} className="ciq-btn-primary">
+                  {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
+                  <span>Confirm &amp; Provision Account</span>
+                </button>
+              </div>
             </div>
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-                EMAIL ADDRESS
-              </label>
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="ciq-input w-full"
-                placeholder="counselor@institution.edu"
-              />
-            </div>
-          </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    FULL NAME *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    className="ciq-input w-full"
+                    placeholder="Aarav Kulkarni"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    EMAIL ADDRESS *
+                  </label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    className="ciq-input w-full"
+                    placeholder="counselor@institution.edu"
+                  />
+                </div>
+              </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-                INSTITUTION
-              </label>
-              <select
-                value={institutionId}
-                disabled={actorRole !== 'super_admin' && Boolean(actorInstitutionId)}
-                onChange={(e) => setInstitutionId(e.target.value)}
-                className="ciq-input w-full"
-              >
-                <option value="">Platform-wide / Unassigned</option>
-                {institutions.map((inst) => (
-                  <option key={inst.id} value={inst.id}>
-                    {inst.name} ({inst.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="space-y-1">
-              <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-                ASSIGNED ROLE
-              </label>
-              <select
-                value={role}
-                onChange={(e) => setRole(e.target.value as PlatformRole)}
-                className="ciq-input w-full"
-              >
-                <option value="counselor">Counselor</option>
-                <option value="viewer">Viewer (Read-only)</option>
-                {actorRole === 'super_admin' && <option value="admin">Admin</option>}
-                {actorRole === 'super_admin' && <option value="super_admin">Super Admin</option>}
-              </select>
-            </div>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    ASSIGNED ROLE *
+                  </label>
+                  <select
+                    value={role}
+                    onChange={(e) => setRole(e.target.value as PlatformRole)}
+                    className="ciq-input w-full"
+                  >
+                    <option value="counselor">Counselor</option>
+                    <option value="lead">Team Lead</option>
+                    <option value="viewer">Viewer (Read-only)</option>
+                    {actorRole === 'super_admin' && <option value="admin">Admin</option>}
+                    {actorRole === 'super_admin' && <option value="super_admin">Super Admin</option>}
+                  </select>
+                </div>
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    INSTITUTION
+                  </label>
+                  <select
+                    value={institutionId}
+                    disabled={actorRole !== 'super_admin' && Boolean(actorInstitutionId)}
+                    onChange={(e) => setInstitutionId(e.target.value)}
+                    className="ciq-input w-full"
+                  >
+                    <option value="">Platform-wide / Default</option>
+                    {institutions.map((inst) => (
+                      <option key={inst.id} value={inst.id}>
+                        {inst.name} ({inst.code})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
 
-          <div className="space-y-1.5">
-            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
-              PROVISIONING FLOW
-            </label>
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setProvisionMethod('invite')}
-                className={`p-3 rounded-[8px] border text-left transition-colors ${
-                  provisionMethod === 'invite'
-                    ? 'border-[var(--btn-primary-bg)] bg-[var(--bg-nav-active)]'
-                    : 'border-[var(--border-primary)] bg-[var(--bg-secondary)]'
-                }`}
-              >
-                <div className="font-mono text-xs font-bold text-[var(--text-primary)]">
-                  Secure Invitation Link
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    DESIGNATION (OPTIONAL)
+                  </label>
+                  <input
+                    type="text"
+                    value={designation}
+                    onChange={(e) => setDesignation(e.target.value)}
+                    className="ciq-input w-full"
+                    placeholder="Senior Admissions Counselor"
+                  />
                 </div>
-                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                  User signs up / verifies email and claims role on acceptance.
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    PHONE (OPTIONAL)
+                  </label>
+                  <input
+                    type="text"
+                    value={phone}
+                    onChange={(e) => setPhone(e.target.value)}
+                    className="ciq-input w-full"
+                    placeholder="+91 98XXX XXXXX"
+                  />
                 </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => setProvisionMethod('direct')}
-                className={`p-3 rounded-[8px] border text-left transition-colors ${
-                  provisionMethod === 'direct'
-                    ? 'border-[var(--btn-primary-bg)] bg-[var(--bg-nav-active)]'
-                    : 'border-[var(--border-primary)] bg-[var(--bg-secondary)]'
-                }`}
-              >
-                <div className="font-mono text-xs font-bold text-[var(--text-primary)]">
-                  Direct Admin Provision
-                </div>
-                <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
-                  Pre-creates Firebase Auth user with a Firebase password-setup link.
-                </div>
-              </button>
-            </div>
-          </div>
+              </div>
 
-          <div className="flex justify-end gap-2 pt-2">
-            <button type="button" onClick={onClose} className="ciq-btn-secondary">
-              Cancel
-            </button>
-            <button type="submit" disabled={submitting} className="ciq-btn-primary">
-              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <UserPlus className="w-4 h-4" />}
-              <span>{provisionMethod === 'invite' ? 'Generate Invite Link' : 'Provision Account'}</span>
-            </button>
-          </div>
+              <div className="space-y-1.5">
+                <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                  ASSIGNED CENTERS * ({selectedCenterIds.length} selected)
+                </label>
+                <div className="grid grid-cols-2 gap-2 p-2.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] max-h-32 overflow-y-auto">
+                  {assignableCenters.map((c) => (
+                    <label key={c.id} className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={selectedCenterIds.includes(c.id)}
+                        onChange={() => toggleCenter(c.id)}
+                      />
+                      <span className="truncate">
+                        {c.name} <span className="font-mono text-[10px] text-[var(--text-muted)]">({c.code})</span>
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                  PROVISIONING METHOD
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setProvisionMethod('direct')}
+                    className={`p-3 rounded-[8px] border text-left transition-colors ${
+                      provisionMethod === 'direct'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--bg-nav-active)]'
+                        : 'border-[var(--border-primary)] bg-[var(--bg-secondary)]'
+                    }`}
+                  >
+                    <div className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                      Temporary Password + Activation
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Creates Firebase user with forced password update on first login.
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProvisionMethod('invite')}
+                    className={`p-3 rounded-[8px] border text-left transition-colors ${
+                      provisionMethod === 'invite'
+                        ? 'border-[var(--btn-primary-bg)] bg-[var(--bg-nav-active)]'
+                        : 'border-[var(--border-primary)] bg-[var(--bg-secondary)]'
+                    }`}
+                  >
+                    <div className="font-mono text-xs font-bold text-[var(--text-primary)]">
+                      Invite Link Only
+                    </div>
+                    <div className="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                      Generates single-use invitation link bound to email and centers.
+                    </div>
+                  </button>
+                </div>
+              </div>
+
+              {provisionMethod === 'direct' && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                      TEMPORARY PASSWORD (MIN 8 CHARS) *
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => setTemporaryPassword(generateTemporaryPassword())}
+                      className="font-mono text-[10px] font-bold text-[var(--text-primary)] hover:underline inline-flex items-center gap-1"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      Regenerate
+                    </button>
+                  </div>
+                  <div className="relative">
+                    <input
+                      type={showTempPw ? 'text' : 'password'}
+                      required
+                      minLength={8}
+                      value={temporaryPassword}
+                      onChange={(e) => setTemporaryPassword(e.target.value)}
+                      className="ciq-input w-full pr-10 font-mono text-xs"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowTempPw((v) => !v)}
+                      aria-label={showTempPw ? 'Hide password' : 'Show password'}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1 text-[var(--text-muted)]"
+                    >
+                      {showTempPw ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={onClose} className="ciq-btn-secondary">
+                  Cancel
+                </button>
+                <button type="submit" disabled={submitting} className="ciq-btn-primary">
+                  <span>Review Details</span>
+                </button>
+              </div>
+            </>
+          )}
         </form>
       )}
     </ModalShell>
@@ -437,29 +645,44 @@ export function AddUserModal({
 export function EditUserModal({
   user,
   institutions,
+  centers,
   actorRole,
   onClose,
   onSubmit,
 }: {
   user: ManagedUser;
   institutions: InstitutionRecord[];
+  centers: CenterRecord[];
   actorRole: PlatformRole;
   onClose: () => void;
   onSubmit: (patch: {
     displayName: string;
     institutionId: string | null;
+    centerIds: string[];
+    primaryCenterId: string | null;
+    designation?: string;
+    phone?: string;
     role: PlatformRole;
     status: 'active' | 'disabled';
   }) => Promise<void>;
 }) {
   const [displayName, setDisplayName] = useState(user.displayName);
   const [institutionId, setInstitutionId] = useState(user.institutionId ?? '');
+  const [selectedCenterIds, setSelectedCenterIds] = useState<string[]>(user.centerIds ?? []);
+  const [designation, setDesignation] = useState(user.designation ?? '');
+  const [phone, setPhone] = useState(user.phone ?? '');
   const [role, setRole] = useState<PlatformRole>(user.role);
   const [status, setStatus] = useState<'active' | 'disabled'>(
     user.status === 'disabled' ? 'disabled' : 'active'
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const toggleCenter = (id: string) => {
+    setSelectedCenterIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -469,6 +692,10 @@ export function EditUserModal({
       await onSubmit({
         displayName: displayName.trim(),
         institutionId: institutionId || null,
+        centerIds: selectedCenterIds,
+        primaryCenterId: selectedCenterIds[0] ?? null,
+        designation: designation.trim() || undefined,
+        phone: phone.trim() || undefined,
         role,
         status,
       });
@@ -543,10 +770,58 @@ export function EditUserModal({
               className="ciq-input w-full"
             >
               <option value="counselor">Counselor</option>
+              <option value="lead">Team Lead</option>
               <option value="viewer">Viewer</option>
               {actorRole === 'super_admin' && <option value="admin">Admin</option>}
               {actorRole === 'super_admin' && <option value="super_admin">Super Admin</option>}
             </select>
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+            ASSIGNED CENTERS ({selectedCenterIds.length})
+          </label>
+          <div className="grid grid-cols-2 gap-2 p-2.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] max-h-32 overflow-y-auto">
+            {centers.map((c) => (
+              <label key={c.id} className="flex items-center gap-2 text-xs text-[var(--text-primary)] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={selectedCenterIds.includes(c.id)}
+                  onChange={() => toggleCenter(c.id)}
+                />
+                <span className="truncate">
+                  {c.name} ({c.code})
+                </span>
+              </label>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              DESIGNATION
+            </label>
+            <input
+              type="text"
+              value={designation}
+              onChange={(e) => setDesignation(e.target.value)}
+              className="ciq-input w-full"
+              placeholder="Role / title"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              PHONE
+            </label>
+            <input
+              type="text"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              className="ciq-input w-full"
+              placeholder="+91..."
+            />
           </div>
         </div>
 
@@ -778,12 +1053,12 @@ export function DemoteAdminModal({
   user: ManagedUser;
   onClose: () => void;
   onConfirm: (payload: {
-    nextRole: 'counselor' | 'viewer';
+    nextRole: 'lead' | 'counselor' | 'viewer';
     revokeTokens: boolean;
     reason: string;
   }) => Promise<void>;
 }) {
-  const [nextRole, setNextRole] = useState<'counselor' | 'viewer'>('counselor');
+  const [nextRole, setNextRole] = useState<'lead' | 'counselor' | 'viewer'>('counselor');
   const [revokeTokens, setRevokeTokens] = useState(true);
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
@@ -844,9 +1119,10 @@ export function DemoteAdminModal({
           </label>
           <select
             value={nextRole}
-            onChange={(e) => setNextRole(e.target.value as 'counselor' | 'viewer')}
+            onChange={(e) => setNextRole(e.target.value as 'lead' | 'counselor' | 'viewer')}
             className="ciq-input w-full"
           >
+            <option value="lead">Team Lead (Center leads &amp; task supervision)</option>
             <option value="counselor">Counselor (Normal workspace access)</option>
             <option value="viewer">Viewer (Read-only)</option>
           </select>
@@ -1255,6 +1531,16 @@ export function UserDetailDrawer({
                 </dd>
               </div>
             )}
+            {user.centerNames && user.centerNames.length > 0 && (
+              <div>
+                <dt className="font-mono text-[10px] font-bold text-[var(--text-muted)] uppercase">
+                  Assigned Centers
+                </dt>
+                <dd className="text-[var(--text-primary)] mt-0.5">
+                  {user.centerNames.join(', ')}
+                </dd>
+              </div>
+            )}
           </dl>
 
           <div className="border-t border-[var(--border-primary)] pt-4 space-y-2">
@@ -1281,5 +1567,190 @@ export function UserDetailDrawer({
         </div>
       </div>
     </div>
+  );
+}
+
+export function CenterModal({
+  initial,
+  onClose,
+  onSubmit,
+}: {
+  initial: CenterRecord | null;
+  onClose: () => void;
+  onSubmit: (payload: {
+    name: string;
+    code: string;
+    location: string;
+    description?: string;
+    contactEmail?: string;
+    contactPhone?: string;
+    status: 'active' | 'inactive';
+  }) => Promise<void>;
+}) {
+  const [name, setName] = useState(initial?.name ?? '');
+  const [code, setCode] = useState(initial?.code ?? '');
+  const [location, setLocation] = useState(initial?.location ?? '');
+  const [description, setDescription] = useState(initial?.description ?? '');
+  const [contactEmail, setContactEmail] = useState(initial?.contactEmail ?? '');
+  const [contactPhone, setContactPhone] = useState(initial?.contactPhone ?? '');
+  const [status, setStatus] = useState<'active' | 'inactive'>(initial?.status ?? 'active');
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !code.trim() || !location.trim()) {
+      setError('Center name, code, and location are required.');
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      await onSubmit({
+        name: name.trim(),
+        code: code.trim().toUpperCase(),
+        location: location.trim(),
+        description: description.trim() || undefined,
+        contactEmail: contactEmail.trim() || undefined,
+        contactPhone: contactPhone.trim() || undefined,
+        status,
+      });
+      onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save center.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <ModalShell
+      title={initial ? `Edit Center: ${initial.name}` : 'Create New Counseling Center'}
+      subtitle="Centers use stable center IDs across leads, tasks, notifications, and analytics."
+      onClose={onClose}
+    >
+      <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+        {error && (
+          <div
+            className="p-3 rounded-[8px] border text-xs"
+            style={{
+              backgroundColor: 'var(--status-danger-bg)',
+              borderColor: 'var(--status-danger-border)',
+              color: 'var(--status-danger-text)',
+            }}
+          >
+            {error}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              CENTER NAME *
+            </label>
+            <input
+              type="text"
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="Hyderabad"
+              className="ciq-input w-full"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              UNIQUE CODE *
+            </label>
+            <input
+              type="text"
+              required
+              value={code}
+              onChange={(e) => setCode(e.target.value.toUpperCase())}
+              placeholder="HYD"
+              className="ciq-input w-full font-mono uppercase"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              CITY / LOCATION *
+            </label>
+            <input
+              type="text"
+              required
+              value={location}
+              onChange={(e) => setLocation(e.target.value)}
+              placeholder="Hyderabad, Telangana"
+              className="ciq-input w-full"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              STATUS
+            </label>
+            <select
+              value={status}
+              onChange={(e) => setStatus(e.target.value as 'active' | 'inactive')}
+              className="ciq-input w-full"
+            >
+              <option value="active">Active</option>
+              <option value="inactive">Inactive</option>
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              CONTACT EMAIL
+            </label>
+            <input
+              type="email"
+              value={contactEmail}
+              onChange={(e) => setContactEmail(e.target.value)}
+              placeholder="hyd-admissions@institution.edu"
+              className="ciq-input w-full"
+            />
+          </div>
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              CONTACT PHONE
+            </label>
+            <input
+              type="text"
+              value={contactPhone}
+              onChange={(e) => setContactPhone(e.target.value)}
+              placeholder="+91 40..."
+              className="ciq-input w-full"
+            />
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+            DESCRIPTION
+          </label>
+          <textarea
+            rows={2}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Primary programs, counseling team focus, and regional notes..."
+            className="ciq-input w-full !h-auto py-2"
+          />
+        </div>
+
+        <div className="flex justify-end gap-2 pt-2">
+          <button type="button" onClick={onClose} className="ciq-btn-secondary">
+            Cancel
+          </button>
+          <button type="submit" disabled={saving} className="ciq-btn-primary">
+            {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Building2 className="w-4 h-4" />}
+            <span>{initial ? 'Save Center' : 'Create Center'}</span>
+          </button>
+        </div>
+      </form>
+    </ModalShell>
   );
 }

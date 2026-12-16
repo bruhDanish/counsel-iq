@@ -76,7 +76,15 @@ export default function NotificationsView({
   const filteredNotifications = useMemo(() => {
     return notifications.filter((item) => {
       if (filter === 'unread') return item.status === 'unread';
-      if (filter === 'followup') return item.type === 'followup';
+      if (filter === 'followup') {
+        return (
+          item.type === 'followup' ||
+          item.type === 'task' ||
+          item.type === 'task_assigned' ||
+          item.type === 'task_reassigned' ||
+          item.type === 'task_completed'
+        );
+      }
       if (filter === 'deadline') return item.type === 'deadline';
       if (filter === 'overdue') return item.type === 'overdue' || item.bucket === 'overdue';
       return true;
@@ -97,7 +105,12 @@ export default function NotificationsView({
     if (item.type === 'deadline') {
       return <CalendarClock className="w-4 h-4 shrink-0" style={{ color: 'var(--status-warning-text)' }} />;
     }
-    if (item.type === 'task') {
+    if (
+      item.type === 'task' ||
+      item.type === 'task_assigned' ||
+      item.type === 'task_reassigned' ||
+      item.type === 'task_completed'
+    ) {
       return <ClipboardList className="w-4 h-4 shrink-0 text-[var(--text-primary)]" />;
     }
     return <Clock className="w-4 h-4 shrink-0 text-[var(--text-primary)]" />;

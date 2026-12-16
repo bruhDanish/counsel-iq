@@ -5,10 +5,13 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { createAdminRouter, createSessionAndInviteRouter } from './server/adminRoutes.js';
+import { createDemoRouter } from './server/demoRoutes.js';
 import { createSearchRouter } from './server/searchRoutes.js';
+import { createWorkspaceRouter } from './server/workspaceRoutes.js';
 import {
   hasAdminServiceAccountCredentials,
   isFirebaseAuthEnforcementEnabled,
+  requireActivatedAccount,
   requireAdmin,
   requireAuth,
 } from './server/auth.js';
@@ -271,7 +274,9 @@ app.get(
 // Session, Invitation Acceptance & Super Admin API Routes
 // =============================================================================
 app.use('/api', smallJsonParser, createSessionAndInviteRouter());
+app.use('/api', smallJsonParser, createWorkspaceRouter());
 app.use('/api', smallJsonParser, createSearchRouter());
+app.use('/api/demo', smallJsonParser, createDemoRouter());
 app.use('/api/admin', smallJsonParser, createAdminRouter());
 
 // =============================================================================
@@ -283,6 +288,7 @@ app.post(
   '/api/live-assist',
   smallJsonParser,
   requireAuth,
+  requireActivatedAccount,
   aiTextLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -390,6 +396,7 @@ app.post(
   '/api/analyze-call',
   smallJsonParser,
   requireAuth,
+  requireActivatedAccount,
   aiTextLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -570,6 +577,7 @@ app.post(
   '/api/transcribe',
   audioJsonParser,
   requireAuth,
+  requireActivatedAccount,
   audioTranscribeLimiter,
   async (req: Request, res: Response) => {
     try {
@@ -791,6 +799,7 @@ app.post(
   '/api/followup-plan',
   smallJsonParser,
   requireAuth,
+  requireActivatedAccount,
   aiTextLimiter,
   async (req: Request, res: Response) => {
     try {

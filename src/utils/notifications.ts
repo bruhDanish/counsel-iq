@@ -6,6 +6,7 @@ import type {
   NotificationPriority,
   NotificationSettings,
   StudentProfile,
+  TaskRecord,
 } from '../types';
 
 export const DEFAULT_NOTIFICATION_SETTINGS: NotificationSettings = {
@@ -242,11 +243,12 @@ export function deriveEligibleNotifications(params: {
   students: StudentProfile[];
   calls: CallRecord[];
   knowledgeBase: KnowledgeBaseItem[];
+  tasks?: TaskRecord[];
   settings: NotificationSettings;
   userId: string;
   now?: Date;
 }): AppNotification[] {
-  const { students, calls, knowledgeBase, settings, userId } = params;
+  const { students, calls, knowledgeBase, tasks = [], settings, userId } = params;
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
   const studentMap = new Map(students.map((s) => [s.id, s]));
@@ -448,6 +450,56 @@ export function deriveEligibleNotifications(params: {
         actionLabel: 'View Student',
       });
     }
+  }
+
+  // 4. Assigned Counselor Tasks
+  for (const task of tasks) {
+    if (task.status === 'completed') continue;
+    const dueParsed = parseCounselDate(
+      task.dueTime ? `${task.dueDate} ${task.dueTime}` : task.dueDate,
+      now
+    );
+    const hoursUntil = dueParsed ? (dueParsed.getTime() - now.getTime()) / 3_600_000 : null;
+    const isOverdue = task.status === 'overdue' || (hoursUntil !== null && hoursUntil < 0);
+    const isWithinWindow =
+      isOverdue || (hoursUntil !== null && hoursUntil <= Math.max(settings.followUpHoursBefore, 72));
+    if (!isWithinWindow) continue;
+
+    const bucket = classifyBucket(dueParsed, now, isOverdue);
+    const priority: NotificationPriority = isOverdue
+      ? 'urgent'
+      : task.priority === 'urgent' || task.priority === 'high'
+        ? task.priority
+        : 'medium';
+
+    items.push({
+      notificationId: clampStr(`task__${task.id}`, 160),
+      userId,
+      studentId: clampStr(task.studentId, 100),
+      studentName: clampStr(task.studentName || 'Student', 120, 'Student'),
+      relatedTaskId: clampStr(`task:${task.id}`, 160),
+      centerId: task.centerId,
+      type: isOverdue ? 'overdue' : 'task_assigned',
+      title: clampStr(
+        isOverdue ? `OVERDUE TASK: ${task.title}` : `TASK DUE: ${task.title}`,
+        160
+      ),
+      description: clampStr(
+        `Assigned to ${task.assignedToName} (${task.priority} priority)${task.description ? ` — ${task.description}` : ''}`,
+        500
+      ),
+      dueAt: clampStr(dueParsed ? dueParsed.toISOString() : nowIso, 60),
+      dueLabel: clampStr(
+        dueParsed ? formatIstDueLabel(dueParsed, Boolean(task.dueTime)) : task.dueDate,
+        120
+      ),
+      bucket,
+      createdAt: clampStr(task.createdAt || nowIso, 60),
+      readAt: null,
+      status: 'unread',
+      priority,
+      actionLabel: 'View Lead Tasks',
+    });
   }
 
   return items;

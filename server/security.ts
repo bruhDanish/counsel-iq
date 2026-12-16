@@ -166,19 +166,14 @@ export const searchQuerySchema = z
 // Input Validation Schemas (Strict — rejects unexpected fields)
 // =============================================================================
 
-export const approvedCampusSchema = z.enum(['Bengaluru', 'Lucknow', 'Noida', 'Pune']);
-export const approvedKbCampusSchema = z.enum([
-  'Bengaluru',
-  'Lucknow',
-  'Noida',
-  'Pune',
-  'All Campuses',
-]);
+export const approvedCampusSchema = z.string().trim().min(2).max(80);
+export const approvedKbCampusSchema = z.string().trim().min(2).max(80);
 
 const knowledgeItemSchema = z
   .object({
     id: z.string().trim().min(1).max(100),
     campus: approvedKbCampusSchema,
+    centerId: z.string().trim().max(80).optional(),
     category: z.string().trim().min(1).max(60),
     title: z.string().trim().min(1).max(250),
     content: z.string().trim().min(1).max(10000),
@@ -524,7 +519,13 @@ export const followupPlanOutputSchema = z.object({
 // Super Admin & User Administration Validation Schemas (Strict)
 // =============================================================================
 
-export const platformRoleSchema = z.enum(['super_admin', 'admin', 'counselor', 'viewer']);
+export const platformRoleSchema = z.enum([
+  'super_admin',
+  'admin',
+  'lead',
+  'counselor',
+  'viewer',
+]);
 
 export const adminPermissionSchema = z.enum([
   'users.view',
@@ -539,6 +540,16 @@ export const adminPermissionSchema = z.enum([
   'institutions.create',
   'institutions.edit',
   'institutions.delete',
+  'centers.view',
+  'centers.create',
+  'centers.edit',
+  'centers.delete',
+  'leads.view_center',
+  'leads.create',
+  'leads.edit',
+  'tasks.view_center',
+  'tasks.assign',
+  'tasks.manage',
   'analytics.view',
   'audit_logs.view',
   'settings.manage',
@@ -548,10 +559,15 @@ export const adminCreateUserSchema = z
   .object({
     name: z.string().trim().min(1).max(120),
     email: z.string().trim().email().max(320),
+    temporaryPassword: z.string().min(8).max(128).optional(),
     institutionId: z.string().trim().max(128).nullable().optional(),
+    centerIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+    primaryCenterId: z.string().trim().max(80).nullable().optional(),
+    designation: z.string().trim().max(120).optional(),
+    phone: z.string().trim().max(40).optional(),
     role: platformRoleSchema.default('counselor'),
-    permissions: z.array(adminPermissionSchema).max(20).optional(),
-    provisionMethod: z.enum(['invite', 'direct']).default('invite'),
+    permissions: z.array(adminPermissionSchema).max(30).optional(),
+    provisionMethod: z.enum(['invite', 'direct']).default('direct'),
   })
   .strict();
 
@@ -559,8 +575,130 @@ export const adminUpdateUserSchema = z
   .object({
     displayName: z.string().trim().min(1).max(120).optional(),
     institutionId: z.string().trim().max(128).nullable().optional(),
+    centerIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+    primaryCenterId: z.string().trim().max(80).nullable().optional(),
+    designation: z.string().trim().max(120).optional(),
+    phone: z.string().trim().max(40).optional(),
     role: platformRoleSchema.optional(),
     status: z.enum(['active', 'disabled']).optional(),
+    mustChangePassword: z.boolean().optional(),
+  })
+  .strict();
+
+export const centerCreateSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100),
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(16)
+      .regex(/^[a-zA-Z0-9_-]+$/),
+    location: z.string().trim().min(2).max(200),
+    description: z.string().trim().max(600).default(''),
+    contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
+    contactPhone: z.string().trim().max(40).optional().or(z.literal('')),
+    status: z.enum(['active', 'inactive']).default('active'),
+    adminUids: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+  })
+  .strict();
+
+export const centerUpdateSchema = z
+  .object({
+    name: z.string().trim().min(2).max(100).optional(),
+    code: z
+      .string()
+      .trim()
+      .min(2)
+      .max(16)
+      .regex(/^[a-zA-Z0-9_-]+$/)
+      .optional(),
+    location: z.string().trim().min(2).max(200).optional(),
+    description: z.string().trim().max(600).optional(),
+    contactEmail: z.string().trim().email().max(320).optional().or(z.literal('')),
+    contactPhone: z.string().trim().max(40).optional().or(z.literal('')),
+    status: z.enum(['active', 'inactive']).optional(),
+    adminUids: z.array(z.string().trim().min(1).max(128)).max(50).optional(),
+  })
+  .strict();
+
+export const taskPrioritySchema = z.enum(['low', 'medium', 'high', 'urgent']);
+export const taskStatusSchema = z.enum(['pending', 'in_progress', 'completed', 'overdue']);
+
+export const taskCreateSchema = z
+  .object({
+    title: z.string().trim().min(2).max(160),
+    description: z.string().trim().max(1000).default(''),
+    studentId: z.string().trim().min(1).max(100),
+    centerId: z.string().trim().min(1).max(80).optional(),
+    assignedToUid: z.string().trim().min(1).max(128),
+    priority: taskPrioritySchema.default('medium'),
+    dueDate: z.string().trim().min(4).max(32),
+    dueTime: z.string().trim().max(16).optional(),
+  })
+  .strict();
+
+export const taskUpdateSchema = z
+  .object({
+    title: z.string().trim().min(2).max(160).optional(),
+    description: z.string().trim().max(1000).optional(),
+    centerId: z.string().trim().min(1).max(80).optional(),
+    assignedToUid: z.string().trim().min(1).max(128).optional(),
+    priority: taskPrioritySchema.optional(),
+    dueDate: z.string().trim().min(4).max(32).optional(),
+    dueTime: z.string().trim().max(16).optional().or(z.literal('')),
+    status: taskStatusSchema.optional(),
+  })
+  .strict();
+
+export const leadCreateSchema = z
+  .object({
+    id: z.string().trim().min(2).max(100).optional(),
+    profileCategory: z.enum(['existing', 'lead']).default('lead'),
+    name: z.string().trim().min(1).max(120),
+    parentName: z.string().trim().max(120).default('Not provided'),
+    phone: z.string().trim().min(4).max(40),
+    email: z.string().trim().max(320).default(''),
+    preferredCourse: z.string().trim().min(1).max(150),
+    centerId: z.string().trim().min(1).max(80),
+    assignedCounselorUid: z.string().trim().max(128).optional(),
+    assignedCounselor: z.string().trim().max(120).optional(),
+    leadStatus: z.enum(['Hot', 'Warm', 'Cold']).default('Warm'),
+    leadRationale: z.string().trim().max(600).default(''),
+    preferredLanguage: z.string().trim().max(80).default('English'),
+    preCallBrief: z.string().trim().max(1500).default(''),
+    doNotPitch: z.array(z.string().trim().max(200)).max(20).default([]),
+    nextFollowUp: z.string().trim().max(100).default('Tomorrow, 11:00 AM'),
+    applicationDeadline: z.string().trim().max(60).optional().or(z.literal('')),
+  })
+  .strict();
+
+export const leadUpdateSchema = z
+  .object({
+    profileCategory: z.enum(['existing', 'lead']).optional(),
+    name: z.string().trim().min(1).max(120).optional(),
+    parentName: z.string().trim().max(120).optional(),
+    phone: z.string().trim().min(4).max(40).optional(),
+    email: z.string().trim().max(320).optional(),
+    preferredCourse: z.string().trim().min(1).max(150).optional(),
+    centerId: z.string().trim().min(1).max(80).optional(),
+    assignedCounselorUid: z.string().trim().max(128).optional(),
+    assignedCounselor: z.string().trim().max(120).optional(),
+    leadStatus: z.enum(['Hot', 'Warm', 'Cold']).optional(),
+    leadRationale: z.string().trim().max(600).optional(),
+    preferredLanguage: z.string().trim().max(80).optional(),
+    preCallBrief: z.string().trim().max(1500).optional(),
+    doNotPitch: z.array(z.string().trim().max(200)).max(20).optional(),
+    nextFollowUp: z.string().trim().max(100).optional(),
+    applicationDeadline: z.string().trim().max(60).optional().or(z.literal('')),
+    atRiskFlag: z.boolean().optional(),
+    atRiskReason: z.string().trim().max(400).optional(),
+  })
+  .strict();
+
+export const demoSessionRequestSchema = z
+  .object({
+    persona: z.enum(['counselor', 'admin', 'lead', 'super_admin']).default('counselor'),
   })
   .strict();
 
@@ -574,7 +712,7 @@ export const adminDeleteUserSchema = z
 export const adminPromoteSchema = z
   .object({
     role: z.enum(['admin', 'super_admin']).default('admin'),
-    permissions: z.array(adminPermissionSchema).max(20).optional(),
+    permissions: z.array(adminPermissionSchema).max(30).optional(),
     institutionId: z.string().trim().max(128).nullable().optional(),
     reason: z.string().trim().max(400).optional(),
   })
@@ -582,7 +720,7 @@ export const adminPromoteSchema = z
 
 export const adminDemoteSchema = z
   .object({
-    nextRole: z.enum(['counselor', 'viewer']).default('counselor'),
+    nextRole: z.enum(['lead', 'counselor', 'viewer']).default('counselor'),
     revokeTokens: z.boolean().default(true),
     reason: z.string().trim().max(400).optional(),
   })
@@ -590,7 +728,7 @@ export const adminDemoteSchema = z
 
 export const adminUpdatePermissionsSchema = z
   .object({
-    permissions: z.array(adminPermissionSchema).max(20),
+    permissions: z.array(adminPermissionSchema).max(30),
   })
   .strict();
 
@@ -631,8 +769,10 @@ export const adminCreateInvitationSchema = z
     name: z.string().trim().min(1).max(120),
     email: z.string().trim().email().max(320),
     institutionId: z.string().trim().max(128).nullable().optional(),
+    centerIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
+    designation: z.string().trim().max(120).optional(),
     role: platformRoleSchema.default('counselor'),
-    permissions: z.array(adminPermissionSchema).max(20).optional(),
+    permissions: z.array(adminPermissionSchema).max(30).optional(),
     expiresInDays: z.number().int().min(1).max(30).default(7),
   })
   .strict();

@@ -11,9 +11,11 @@ import {
 import type {
   AppNotification,
   CallRecord,
+  CenterRecord,
   KnowledgeBaseItem,
   StudentNote,
   StudentProfile,
+  TaskRecord,
 } from '../types.js';
 import { buildExcerpt, evaluateRecordMatch } from './searchMatcher.js';
 
@@ -51,6 +53,8 @@ export interface SearchDatasetInput {
   students: StudentProfile[];
   notes: Array<StudentNote & { studentName?: string }>;
   calls: CallRecord[];
+  tasks?: TaskRecord[];
+  centers?: CenterRecord[];
   notifications: AppNotification[];
   knowledgeBase: KnowledgeBaseItem[];
   users?: SearchableUserRecord[];
@@ -378,6 +382,67 @@ export function searchWorkspaceDataset(input: SearchDatasetInput): SearchRespons
         });
       }
     }
+  }
+
+  // 3b. Standalone Tasks & Assignments
+  for (const t of input.tasks ?? []) {
+    const taskMatch = evaluateRecordMatch(query, [
+      { name: 'id', value: t.id, kind: 'id' },
+      { name: 'title', value: t.title, kind: 'primary' },
+      { name: 'description', value: t.description, kind: 'body' },
+      { name: 'studentName', value: t.studentName, kind: 'meta' },
+      { name: 'studentId', value: t.studentId, kind: 'id' },
+      { name: 'assignedToName', value: t.assignedToName, kind: 'meta' },
+      { name: 'centerName', value: t.centerName, kind: 'meta' },
+      { name: 'priority', value: t.priority, kind: 'meta' },
+      { name: 'status', value: t.status, kind: 'meta' },
+      { name: 'dueDate', value: t.dueDate, kind: 'meta' },
+    ]);
+    if (!taskMatch) continue;
+
+    allMatches.push({
+      id: `assigned-task:${t.id}`,
+      category: 'tasks',
+      title: t.title,
+      subtitle: `${t.studentName} · ${t.centerName} · Assigned to ${t.assignedToName}`,
+      snippet: `Due ${t.dueDate}${t.dueTime ? ` ${t.dueTime}` : ''} · Priority: ${t.priority.toUpperCase()}`,
+      badge: t.status.replace('_', ' ').toUpperCase(),
+      meta: t.dueDate,
+      score: taskMatch.score + 15,
+      matchedField: taskMatch.matchedField,
+      target: {
+        tab: 'students',
+        studentId: t.studentId,
+        highlightTerm: query,
+      },
+    });
+  }
+
+  // 3c. Authorized Counseling Centers
+  for (const ctr of input.centers ?? []) {
+    const ctrMatch = evaluateRecordMatch(query, [
+      { name: 'id', value: ctr.id, kind: 'id' },
+      { name: 'code', value: ctr.code, kind: 'id' },
+      { name: 'name', value: ctr.name, kind: 'primary' },
+      { name: 'location', value: ctr.location, kind: 'meta' },
+      { name: 'description', value: ctr.description, kind: 'body' },
+    ]);
+    if (!ctrMatch) continue;
+
+    allMatches.push({
+      id: `center:${ctr.id}`,
+      category: 'resources',
+      title: `${ctr.name} Center (${ctr.code})`,
+      subtitle: ctr.location,
+      snippet: ctr.description || undefined,
+      badge: ctr.status === 'inactive' ? 'INACTIVE CENTER' : 'CENTER',
+      score: ctrMatch.score,
+      matchedField: ctrMatch.matchedField,
+      target: {
+        tab: 'students',
+        highlightTerm: ctr.name,
+      },
+    });
   }
 
   // 4. Persisted Notifications & Deadlines

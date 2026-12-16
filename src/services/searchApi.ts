@@ -1,5 +1,6 @@
 import { auth, isFirebaseConfigured } from '../lib/firebase';
 import type { SearchCategory, SearchResponse } from '../types/search';
+import { searchDemoWorkspace } from './demoApi';
 import {
   searchWorkspaceDataset,
   type SearchDatasetInput,
@@ -36,6 +37,8 @@ export interface SearchRequestParams {
   limit?: number;
   offset?: number;
   signal?: AbortSignal;
+  demoToken?: string | null;
+  demoPersonaKey?: string | null;
   useOfflineDemo?: boolean;
   offlineDataset?: Omit<SearchDatasetInput, 'query' | 'category' | 'limit' | 'offset'>;
 }
@@ -77,11 +80,35 @@ export async function runUniversalSearch(
     };
   }
 
-  const uid = auth?.currentUser?.uid ?? (params.useOfflineDemo ? 'offline-demo' : 'anon');
+  const uid =
+    params.demoToken && params.demoPersonaKey
+      ? `demo:${params.demoPersonaKey}`
+      : (auth?.currentUser?.uid ?? (params.useOfflineDemo ? 'offline-demo' : 'anon'));
   const cacheKey = makeCacheKey(uid, trimmed, params.category, limit, offset);
   const cached = searchQueryCache.get(cacheKey);
   if (cached && cached.uid === uid && cached.expiresAt > Date.now()) {
     return cached.response;
+  }
+
+  // Visitor Demo Mode routes strictly through the isolated /api/demo/search endpoint
+  if (params.demoToken && params.demoToken.startsWith('demo.')) {
+    const response = await searchDemoWorkspace(params.demoToken, {
+      query: trimmed,
+      category: params.category,
+      limit,
+      offset,
+      signal: params.signal,
+    });
+    if (searchQueryCache.size >= MAX_CACHE_ENTRIES) {
+      const oldestKey = searchQueryCache.keys().next().value;
+      if (oldestKey) searchQueryCache.delete(oldestKey);
+    }
+    searchQueryCache.set(cacheKey, {
+      uid,
+      expiresAt: Date.now() + CACHE_TTL_MS,
+      response,
+    });
+    return response;
   }
 
   // Offline demo fallback (strictly when Firebase is unconfigured or user explicitly chose Offline Demo)

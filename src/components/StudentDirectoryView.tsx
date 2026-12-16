@@ -16,19 +16,55 @@ import {
 } from 'lucide-react';
 import {
   APPROVED_CAMPUSES,
+  campusToCenterId,
   type CallRecord,
   type Campus,
+  type CenterRecord,
   type CounselorProfile,
   type LeadTemperature,
   type StudentProfile,
+  type TaskPriority,
+  type TaskRecord,
+  type TaskStatus,
   type UnifiedFollowupPlan,
 } from '../types';
+import type { PlatformRole } from '../types/admin';
+import type { StaffDirectoryMember } from '../services/workspaceApi';
 import { generateUnifiedFollowupPlan } from '../services/api';
+import LeadTasksSection from './LeadTasksSection';
 
 interface StudentDirectoryViewProps {
   students: StudentProfile[];
   calls: CallRecord[];
   counselors: CounselorProfile[];
+  centers?: CenterRecord[];
+  activeCenterId?: string;
+  tasks?: TaskRecord[];
+  staffDirectory?: StaffDirectoryMember[];
+  currentUserUid?: string;
+  currentUserRole?: PlatformRole;
+  canAssignTasks?: boolean;
+  canManageTasks?: boolean;
+  onCreateTask?: (input: {
+    title: string;
+    description?: string;
+    studentId: string;
+    centerId?: string;
+    assignedToUid: string;
+    priority: TaskPriority;
+    dueDate: string;
+    dueTime?: string;
+  }) => Promise<void>;
+  onUpdateTask?: (
+    taskId: string,
+    patch: {
+      status?: TaskStatus;
+      assignedToUid?: string;
+      priority?: TaskPriority;
+      dueDate?: string;
+    }
+  ) => Promise<void>;
+  onDeleteTask?: (taskId: string) => Promise<void>;
   selectedStudentId: string;
   onSelectStudent: (studentId: string) => void;
   onAddStudent: (student: Omit<StudentProfile, 'id'>) => void;
@@ -54,6 +90,17 @@ export default function StudentDirectoryView({
   students,
   calls,
   counselors,
+  centers,
+  activeCenterId,
+  tasks = [],
+  staffDirectory = [],
+  currentUserUid = '',
+  currentUserRole = 'counselor',
+  canAssignTasks = false,
+  canManageTasks = true,
+  onCreateTask,
+  onUpdateTask,
+  onDeleteTask,
   selectedStudentId,
   onSelectStudent,
   onAddStudent,
@@ -63,6 +110,16 @@ export default function StudentDirectoryView({
   deepLinkSeq,
   highlightTerm,
 }: StudentDirectoryViewProps) {
+  const availableCenters = useMemo(() => {
+    if (centers && centers.length > 0) {
+      return centers.filter((c) => c.status === 'active');
+    }
+    return APPROVED_CAMPUSES.map((name) => ({
+      id: campusToCenterId(name),
+      name,
+    }));
+  }, [centers]);
+
   const [searchQuery, setSearchQuery] = useState('');
   const [tempFilter, setTempFilter] = useState<'All' | LeadTemperature>('All');
   const [campusFilter, setCampusFilter] = useState<'All' | Campus>('All');
@@ -110,6 +167,13 @@ export default function StudentDirectoryView({
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return students.filter((st) => {
+      if (
+        activeCenterId &&
+        activeCenterId !== 'all' &&
+        (st.centerId || campusToCenterId(st.campus)) !== activeCenterId
+      ) {
+        return false;
+      }
       if (tempFilter !== 'All' && st.leadStatus !== tempFilter) return false;
       if (campusFilter !== 'All' && st.campus !== campusFilter) return false;
       if (!q) return true;
@@ -117,10 +181,11 @@ export default function StudentDirectoryView({
         st.name.toLowerCase().includes(q) ||
         st.preferredCourse.toLowerCase().includes(q) ||
         st.parentName.toLowerCase().includes(q) ||
-        st.assignedCounselor.toLowerCase().includes(q)
+        st.assignedCounselor.toLowerCase().includes(q) ||
+        st.campus.toLowerCase().includes(q)
       );
     });
-  }, [students, searchQuery, tempFilter, campusFilter]);
+  }, [students, searchQuery, tempFilter, campusFilter, activeCenterId]);
 
   const { newLeads, existingStudents } = useMemo(() => {
     const leads: StudentProfile[] = [];
@@ -136,6 +201,13 @@ export default function StudentDirectoryView({
   const openAddModal = (defaultCategory: 'lead' | 'existing') => {
     setFormCategory(defaultCategory);
     setFormError(null);
+    const preferredCenter =
+      (activeCenterId && activeCenterId !== 'all'
+        ? availableCenters.find((c) => c.id === activeCenterId)
+        : undefined) ?? availableCenters[0];
+    if (preferredCenter) {
+      setFormCampus(preferredCenter.name);
+    }
     setIsAddModalOpen(true);
   };
 
@@ -145,7 +217,11 @@ export default function StudentDirectoryView({
     setFormPhone('');
     setFormEmail('');
     setFormCourse('');
-    setFormCampus('Pune');
+    const defaultCenter =
+      (activeCenterId && activeCenterId !== 'all'
+        ? availableCenters.find((c) => c.id === activeCenterId)
+        : undefined) ?? availableCenters[0];
+    setFormCampus(defaultCenter?.name ?? 'Pune');
     setFormCounselor(counselors[0]?.name ?? 'Ananya Sharma');
     setFormLeadStatus('Warm');
     setFormLanguage('English');
@@ -162,6 +238,10 @@ export default function StudentDirectoryView({
       return;
     }
 
+    const matchedCenter = availableCenters.find(
+      (c) => c.name.toLowerCase() === formCampus.trim().toLowerCase()
+    );
+
     onAddStudent({
       profileCategory: formCategory,
       name: formName.trim(),
@@ -170,6 +250,7 @@ export default function StudentDirectoryView({
       email: formEmail.trim() || '—',
       preferredCourse: formCourse.trim(),
       campus: formCampus,
+      centerId: matchedCenter?.id ?? campusToCenterId(formCampus),
       assignedCounselor: formCounselor,
       leadStatus: formLeadStatus,
       leadRationale:
@@ -271,10 +352,10 @@ export default function StudentDirectoryView({
             aria-label="Filter by campus"
             className="ciq-select flex-1 sm:flex-initial min-w-0"
           >
-            <option value="All">All Campuses</option>
-            {APPROVED_CAMPUSES.map((c) => (
-              <option key={c} value={c}>
-                {c} Campus
+            <option value="All">All Centers</option>
+            {availableCenters.map((c) => (
+              <option key={c.id} value={c.name}>
+                {c.name} Center
               </option>
             ))}
           </select>
@@ -414,9 +495,9 @@ export default function StudentDirectoryView({
                     onChange={(e) => setFormCampus(e.target.value as Campus)}
                     className="ciq-select w-full"
                   >
-                    {APPROVED_CAMPUSES.map((c) => (
-                      <option key={c} value={c}>
-                        {c}
+                    {availableCenters.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
                       </option>
                     ))}
                   </select>
@@ -795,6 +876,22 @@ export default function StudentDirectoryView({
               )}
             </div>
           </div>
+
+          {onCreateTask && onUpdateTask && (
+            <LeadTasksSection
+              student={activeStudent}
+              tasks={tasks}
+              centers={centers ?? []}
+              staffDirectory={staffDirectory}
+              currentUserUid={currentUserUid}
+              currentUserRole={currentUserRole}
+              canAssignTasks={canAssignTasks}
+              canManageTasks={canManageTasks}
+              onCreateTask={onCreateTask}
+              onUpdateTask={onUpdateTask}
+              onDeleteTask={onDeleteTask}
+            />
+          )}
 
           {/* Chronological Call Timeline */}
           <div className="p-4 sm:p-6 space-y-4">

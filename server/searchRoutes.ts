@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from 'express';
-import { requireAuth } from './auth.js';
+import { requireActivatedAccount, requireAuth } from './auth.js';
 import { searchEndpointLimiter, searchQuerySchema } from './security.js';
 import { executeUniversalSearch } from './searchEngine.js';
 
@@ -9,6 +9,7 @@ export function createSearchRouter(): express.Router {
   router.get(
     '/search',
     requireAuth,
+    requireActivatedAccount,
     searchEndpointLimiter,
     async (req: Request, res: Response) => {
       try {

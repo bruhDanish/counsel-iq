@@ -4,6 +4,7 @@ import {
   acceptInvitationToken,
   AdminOperationError,
   bootstrapUserSessionOnLogin,
+  completeFirstLoginActivation,
   createInstitution,
   createInvitationOrUser,
   deleteUserPreservingRecords,
@@ -98,6 +99,27 @@ export function createSessionAndInviteRouter() {
   });
 
   router.post(
+    '/auth/complete-activation',
+    requireAuth,
+    adminEndpointLimiter,
+    async (req: Request, res: Response) => {
+      try {
+        const session = await completeFirstLoginActivation({
+          actor: req.authUser!,
+          req,
+        });
+        res.json(session);
+      } catch (err) {
+        handleAdminError(req, res, err, {
+          action: 'ACCOUNT_ACTIVATE',
+          targetType: 'user',
+          targetId: req.authUser?.uid,
+        });
+      }
+    }
+  );
+
+  router.post(
     '/invitations/accept',
     requireAuth,
     adminEndpointLimiter,
@@ -185,7 +207,12 @@ export function createAdminRouter() {
         actor: req.authUser!,
         name: parsed.data.name,
         email: parsed.data.email,
+        temporaryPassword: parsed.data.temporaryPassword,
         institutionId: parsed.data.institutionId ?? null,
+        centerIds: parsed.data.centerIds,
+        primaryCenterId: parsed.data.primaryCenterId,
+        designation: parsed.data.designation,
+        phone: parsed.data.phone,
         role: parsed.data.role,
         permissions: parsed.data.permissions,
         provisionMethod: parsed.data.provisionMethod,

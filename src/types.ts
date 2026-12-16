@@ -1,21 +1,41 @@
 export const APPROVED_CAMPUSES = ['Bengaluru', 'Lucknow', 'Noida', 'Pune'] as const;
-export type Campus = (typeof APPROVED_CAMPUSES)[number];
+export type Campus = string;
+
+export interface CenterRecord {
+  id: string;
+  code: string;
+  name: string;
+  location: string;
+  description: string;
+  contactEmail: string;
+  contactPhone: string;
+  status: 'active' | 'inactive';
+  adminUids: string[];
+  userCount?: number;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+}
+
+export function campusToCenterId(raw: unknown): string {
+  const s = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  if (!s) return 'ctr_noida';
+  if (s.startsWith('ctr_')) return s;
+  if (s === 'bengaluru' || s === 'blr') return 'ctr_bengaluru';
+  if (s === 'lucknow' || s === 'lko') return 'ctr_lucknow';
+  if (s === 'noida' || s === 'noi' || s === 'delhi ncr') return 'ctr_noida';
+  if (s === 'pune' || s === 'pun') return 'ctr_pune';
+  return `ctr_${s.replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'noida'}`;
+}
 
 export function normalizeCampus(raw: unknown, fallback: Campus = 'Noida'): Campus {
   if (typeof raw !== 'string') return fallback;
   const trimmed = raw.trim();
-  if (
-    trimmed === 'Bengaluru' ||
-    trimmed === 'Lucknow' ||
-    trimmed === 'Noida' ||
-    trimmed === 'Pune'
-  ) {
-    return trimmed;
-  }
+  if (!trimmed) return fallback;
   if (trimmed === 'Delhi NCR') {
     return 'Noida';
   }
-  return fallback;
+  return trimmed;
 }
 export type LeadTemperature = 'Hot' | 'Warm' | 'Cold';
 export type SentimentLabel = 'Positive' | 'Neutral' | 'Hesitant' | 'Concerned' | 'Not Present';
@@ -95,7 +115,9 @@ export interface CallAnalysisResult {
 export interface CallRecord {
   id: string;
   studentId: string;
+  counselorUid?: string;
   counselorName: string;
+  centerId?: string;
   campus: Campus;
   date: string;
   durationSec: number;
@@ -130,8 +152,11 @@ export interface StudentProfile {
   phone: string;
   email: string;
   preferredCourse: string;
+  centerId?: string;
   campus: Campus;
+  assignedCounselorUid?: string;
   assignedCounselor: string;
+  ownerUid?: string;
   leadStatus: LeadTemperature;
   leadRationale: string;
   preferredLanguage: string;
@@ -155,7 +180,37 @@ export interface StudentNote {
   updatedBy: string;
 }
 
-export type NotificationType = 'followup' | 'overdue' | 'deadline' | 'task';
+export type TaskPriority = 'low' | 'medium' | 'high' | 'urgent';
+export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'overdue';
+
+export interface TaskRecord {
+  id: string;
+  title: string;
+  description: string;
+  studentId: string;
+  studentName: string;
+  centerId: string;
+  centerName: string;
+  assignedToUid: string;
+  assignedToName: string;
+  createdByUid: string;
+  createdByName: string;
+  priority: TaskPriority;
+  dueDate: string;
+  dueTime?: string;
+  status: TaskStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type NotificationType =
+  | 'followup'
+  | 'overdue'
+  | 'deadline'
+  | 'task'
+  | 'task_assigned'
+  | 'task_reassigned'
+  | 'task_completed';
 export type NotificationBucket = 'overdue' | 'today' | 'tomorrow' | 'upcoming' | 'earlier';
 export type NotificationPriority = 'urgent' | 'high' | 'medium' | 'low';
 export type NotificationStatus = 'unread' | 'read' | 'resolved';
@@ -169,6 +224,7 @@ export interface NotificationSettings {
 export interface AppNotification {
   notificationId: string;
   userId: string;
+  centerId?: string;
   studentId: string;
   studentName: string;
   relatedTaskId: string;
@@ -187,6 +243,7 @@ export interface AppNotification {
 
 export interface KnowledgeBaseItem {
   id: string;
+  centerId?: string;
   campus: Campus | 'All Campuses';
   category: 'Fees' | 'Hostel' | 'Scholarships' | 'Placements' | 'Admissions' | 'Campus Life';
   title: string;

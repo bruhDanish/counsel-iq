@@ -71,12 +71,31 @@ async function postJson<T>(url: string, body: unknown, signal?: AbortSignal): Pr
   return payload as T;
 }
 
-export function fetchLiveAssist(params: {
+export async function fetchLiveAssist(params: {
   transcriptLines: Array<{ speaker: string; text: string }>;
   knowledgeBase: KnowledgeBaseItem[];
   checklistItems: ChecklistItem[];
   studentContext: Partial<StudentProfile>;
+  demoToken?: string | null;
 }): Promise<LiveAssistResponse> {
+  if (params.demoToken && params.demoToken.startsWith('demo.')) {
+    const res = await fetch('/api/demo/live-assist', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.demoToken}`,
+      },
+      body: JSON.stringify({
+        transcriptLines: params.transcriptLines,
+      }),
+    });
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(payload?.error || `Demo Live Assist failed (${res.status})`);
+    }
+    return payload as LiveAssistResponse;
+  }
+
   return postJson<LiveAssistResponse>('/api/live-assist', {
     transcriptLines: params.transcriptLines,
     knowledgeBase: params.knowledgeBase,

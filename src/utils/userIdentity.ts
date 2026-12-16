@@ -43,6 +43,7 @@ export interface ResolvedProfileIdentity {
 const ROLE_LABELS: Record<string, string> = {
   super_admin: 'Super Admin',
   admin: 'Administrator',
+  lead: 'Team Lead',
   counselor: 'Admissions Counselor',
   viewer: 'Viewer',
 };

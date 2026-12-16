@@ -4,6 +4,7 @@ import { getFirestore } from 'firebase-admin/firestore';
 import type { NextFunction, Request, Response } from 'express';
 import {
   ALL_PERMISSIONS,
+  DEFAULT_CENTER_IDS,
   ROLE_DEFAULT_PERMISSIONS,
   hasPermission,
   isAdminRole,
@@ -21,6 +22,9 @@ export interface AuthenticatedUser {
   role: PlatformRole;
   permissions: AdminPermission[];
   institutionId: string | null;
+  centerIds: string[];
+  primaryCenterId: string | null;
+  mustChangePassword: boolean;
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
 }
@@ -108,9 +112,23 @@ interface TrustedUserRecord {
   role?: unknown;
   permissions?: unknown;
   institutionId?: unknown;
+  centerIds?: unknown;
+  primaryCenterId?: unknown;
+  mustChangePassword?: unknown;
   status?: unknown;
   isProtectedInitialSuperAdmin?: unknown;
   displayName?: unknown;
+}
+
+function normalizeCenterIdArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const out = new Set<string>();
+  for (const entry of raw) {
+    if (typeof entry === 'string' && entry.trim()) {
+      out.add(entry.trim());
+    }
+  }
+  return Array.from(out);
 }
 
 function resolveRole(decoded: DecodedIdToken, dbRecord: TrustedUserRecord | null): PlatformRole {
@@ -122,7 +140,7 @@ function resolveRole(decoded: DecodedIdToken, dbRecord: TrustedUserRecord | null
     return 'super_admin';
   }
   if (claimRoleRaw === 'admin') {
-    if (dbRoleRaw === 'counselor' || dbRoleRaw === 'viewer') {
+    if (dbRoleRaw === 'lead' || dbRoleRaw === 'counselor' || dbRoleRaw === 'viewer') {
       return dbRoleRaw;
     }
     return 'admin';
@@ -133,6 +151,9 @@ function resolveRole(decoded: DecodedIdToken, dbRecord: TrustedUserRecord | null
 
   if (dbRoleRaw) {
     return normalizeRole(dbRoleRaw);
+  }
+  if (claimRoleRaw) {
+    return normalizeRole(claimRoleRaw);
   }
 
   const email = (decoded.email ?? '').toLowerCase();
@@ -148,13 +169,14 @@ function resolvePermissions(role: PlatformRole, dbRecord: TrustedUserRecord | nu
   if (role === 'super_admin') {
     return [...ALL_PERMISSIONS];
   }
-  if (role === 'admin') {
-    if (dbRecord && Array.isArray(dbRecord.permissions)) {
-      return sanitizePermissions(dbRecord.permissions, 'admin');
-    }
-    return [...ROLE_DEFAULT_PERMISSIONS.admin];
+  if (role === 'viewer') {
+    return [];
   }
-  return [];
+  if (dbRecord && Array.isArray(dbRecord.permissions)) {
+    const sanitized = sanitizePermissions(dbRecord.permissions, role);
+    if (sanitized.length > 0 || role === 'admin') return sanitized;
+  }
+  return [...(ROLE_DEFAULT_PERMISSIONS[role] ?? [])];
 }
 
 function hasInstitutionAccess(
@@ -226,6 +248,16 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     return;
   }
 
+  // Strictly block Visitor Demo tokens from ever reaching production authentication
+  if (token.startsWith('demo.')) {
+    res.status(403).json({
+      error: 'Visitor demo sessions are isolated and cannot access production endpoints.',
+      code: 'DEMO_ISOLATION_DENIED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+
   try {
     const app = getFirebaseAdminApp();
     const decoded = await getAuth(app).verifyIdToken(token, hasAdminCredential);
@@ -284,9 +316,26 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     }
 
     const permissions = resolvePermissions(role, dbRecord);
+    const dbCenters = normalizeCenterIdArray(dbRecord?.centerIds);
+    const claimCenters = normalizeCenterIdArray(decoded.centerIds);
+    const centerIds =
+      role === 'super_admin'
+        ? dbCenters.length > 0
+          ? dbCenters
+          : [...DEFAULT_CENTER_IDS]
+        : dbCenters.length > 0
+          ? dbCenters
+          : claimCenters;
+    const primaryCenterId =
+      typeof dbRecord?.primaryCenterId === 'string' && dbRecord.primaryCenterId.trim()
+        ? dbRecord.primaryCenterId.trim()
+        : centerIds[0] ?? null;
+    const mustChangePassword =
+      dbRecord?.mustChangePassword === true || decoded.mustChangePassword === true;
+
     const displayName =
-      (typeof decoded.name === 'string' && decoded.name.trim()) ||
       (typeof dbRecord?.displayName === 'string' && dbRecord.displayName.trim()) ||
+      (typeof decoded.name === 'string' && decoded.name.trim()) ||
       decoded.email?.split('@')[0] ||
       'User';
 
@@ -298,6 +347,9 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       role,
       permissions,
       institutionId,
+      centerIds,
+      primaryCenterId,
+      mustChangePassword,
       authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : 0,
       isProtectedInitialSuperAdmin: dbRecord?.isProtectedInitialSuperAdmin === true,
     };
@@ -325,11 +377,39 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 }
 
+export function requireActivatedAccount(req: Request, res: Response, next: NextFunction): void {
+  if (!req.authUser) {
+    res.status(401).json({
+      error: 'Authentication required.',
+      code: 'AUTH_REQUIRED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  if (req.authUser.mustChangePassword) {
+    res.status(403).json({
+      error: 'You must change your temporary password before accessing CounselIQ modules.',
+      code: 'PASSWORD_CHANGE_REQUIRED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  next();
+}
+
 export function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   if (!req.authUser) {
     res.status(401).json({
       error: 'Authentication required.',
       code: 'AUTH_REQUIRED',
+      requestId: req.requestId,
+    });
+    return;
+  }
+  if (req.authUser.mustChangePassword) {
+    res.status(403).json({
+      error: 'Complete your initial password change before accessing Admin controls.',
+      code: 'PASSWORD_CHANGE_REQUIRED',
       requestId: req.requestId,
     });
     return;

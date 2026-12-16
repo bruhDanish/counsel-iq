@@ -77,6 +77,18 @@ export function fetchAuthSession(): Promise<AuthSessionInfo> {
   return requestAdminJson<AuthSessionInfo>('/api/auth/session');
 }
 
+export function completeAccountActivation(): Promise<{
+  activated: boolean;
+  session: AuthSessionInfo;
+}> {
+  return requestAdminJson<{
+    activated: boolean;
+    session: AuthSessionInfo;
+  }>('/api/auth/complete-activation', {
+    method: 'POST',
+  });
+}
+
 export function acceptInvitation(token: string) {
   return requestAdminJson<{
     role: PlatformRole;
@@ -108,7 +120,12 @@ export async function fetchManagedUserDetail(uid: string): Promise<ManagedUser> 
 export function createManagedUserOrInvite(params: {
   name: string;
   email: string;
+  temporaryPassword?: string;
   institutionId: string | null;
+  centerIds?: string[];
+  primaryCenterId?: string | null;
+  designation?: string;
+  phone?: string;
   role: PlatformRole;
   permissions?: AdminPermission[];
   provisionMethod: 'invite' | 'direct';
@@ -119,6 +136,8 @@ export function createManagedUserOrInvite(params: {
     inviteUrl: string | null;
     expiresAt: string;
     status: string;
+    emailDeliveryStatus?: 'sent' | 'not_configured' | 'failed';
+    activationUrl?: string | null;
   }>('/api/admin/users', {
     method: 'POST',
     body: params,
@@ -130,6 +149,10 @@ export async function updateManagedUser(
   patch: {
     displayName?: string;
     institutionId?: string | null;
+    centerIds?: string[];
+    primaryCenterId?: string | null;
+    designation?: string;
+    phone?: string;
     role?: PlatformRole;
     status?: 'active' | 'disabled';
   }
@@ -192,7 +215,7 @@ export async function promoteUserAdmin(
 export async function demoteUserAdmin(
   uid: string,
   params: {
-    nextRole: 'counselor' | 'viewer';
+    nextRole: 'lead' | 'counselor' | 'viewer';
     revokeTokens: boolean;
     reason?: string;
   }

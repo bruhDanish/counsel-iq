@@ -9,14 +9,17 @@ import {
 } from './auth.js';
 import {
   ALL_PERMISSIONS,
+  DEFAULT_CENTER_IDS,
   INITIAL_SUPER_ADMIN_EMAIL,
   ROLE_DEFAULT_PERMISSIONS,
+  centerIdToDisplayName,
   isSubsetOfPermissions,
   normalizeRole,
   sanitizePermissions,
   type AdminPermission,
   type PlatformRole,
 } from './permissions.js';
+import { sendInvitationEmail } from './mailer.js';
 
 export class AdminOperationError extends Error {
   status: number;
@@ -37,6 +40,12 @@ export interface ManagedUserDto {
   permissions: AdminPermission[];
   institutionId: string | null;
   institutionName: string | null;
+  centerIds: string[];
+  centerNames: string[];
+  primaryCenterId: string | null;
+  designation?: string;
+  phone?: string;
+  mustChangePassword?: boolean;
   status: 'active' | 'disabled' | 'deleted';
   emailVerified: boolean;
   createdAt: string | null;
@@ -65,9 +74,13 @@ export interface InvitationDto {
   name: string;
   institutionId: string | null;
   institutionName: string | null;
+  centerIds: string[];
+  centerNames: string[];
+  designation?: string;
   role: PlatformRole;
   permissions: AdminPermission[];
-  status: 'pending' | 'accepted' | 'revoked' | 'expired';
+  status: 'pending' | 'sent' | 'accepted' | 'revoked' | 'expired';
+  emailDeliveryStatus?: 'sent' | 'not_configured' | 'failed';
   invitedByUid: string;
   invitedByEmail: string;
   createdAt: string;
@@ -191,14 +204,15 @@ export async function writeAuditLog(params: {
 function mergeManagedUser(
   authUser: UserRecord | null,
   dbData: Record<string, unknown> | null,
-  institutionNameMap: Map<string, string>
+  institutionNameMap: Map<string, string>,
+  centerNameMap: Map<string, string> = new Map()
 ): ManagedUserDto {
   const uid = authUser?.uid ?? String(dbData?.uid ?? '');
   const email = (authUser?.email ?? String(dbData?.email ?? '')).toLowerCase();
   const claims = authUser?.customClaims ?? {};
   const claimRole = typeof claims.role === 'string' ? normalizeRole(claims.role) : null;
   const dbRole = typeof dbData?.role === 'string' ? normalizeRole(dbData.role) : null;
-  const role: PlatformRole = claimRole ?? dbRole ?? 'counselor';
+  const role: PlatformRole = dbRole ?? claimRole ?? 'counselor';
   const permissions =
     role === 'super_admin'
       ? [...ALL_PERMISSIONS]
@@ -207,6 +221,22 @@ function mergeManagedUser(
     (typeof dbData?.institutionId === 'string' && dbData.institutionId.trim()) ||
     (typeof claims.institutionId === 'string' && claims.institutionId.trim()) ||
     null;
+
+  const rawCenterIds = Array.isArray(dbData?.centerIds)
+    ? dbData.centerIds.map(String).filter(Boolean)
+    : Array.isArray(claims.centerIds)
+      ? claims.centerIds.map(String).filter(Boolean)
+      : [];
+  const centerIds =
+    role === 'super_admin' && rawCenterIds.length === 0 ? [...DEFAULT_CENTER_IDS] : rawCenterIds;
+  const centerNames = centerIds.map(
+    (cid) => centerNameMap.get(cid) ?? centerIdToDisplayName(cid)
+  );
+  const primaryCenterId =
+    typeof dbData?.primaryCenterId === 'string' && dbData.primaryCenterId.trim()
+      ? dbData.primaryCenterId.trim()
+      : centerIds[0] ?? null;
+
   const status: 'active' | 'disabled' | 'deleted' =
     dbData?.status === 'deleted'
       ? 'deleted'
@@ -222,14 +252,20 @@ function mergeManagedUser(
     uid,
     email,
     displayName:
+      (typeof dbData?.displayName === 'string' && dbData.displayName.trim()) ||
       authUser?.displayName ||
-      (typeof dbData?.displayName === 'string' && dbData.displayName) ||
       email.split('@')[0] ||
       'User',
     role,
     permissions,
     institutionId,
     institutionName: institutionId ? institutionNameMap.get(institutionId) ?? institutionId : null,
+    centerIds,
+    centerNames,
+    primaryCenterId,
+    designation: typeof dbData?.designation === 'string' ? dbData.designation : undefined,
+    phone: typeof dbData?.phone === 'string' ? dbData.phone : undefined,
+    mustChangePassword: dbData?.mustChangePassword === true || claims.mustChangePassword === true,
     status,
     emailVerified: authUser?.emailVerified ?? Boolean(dbData?.emailVerified),
     createdAt: isoOrNull(authUser?.metadata.creationTime) ?? isoOrNull(dbData?.createdAt),
@@ -258,16 +294,23 @@ function ensureInstitutionScope(
 export async function listAllManagedUsers(actor: AuthenticatedUser): Promise<ManagedUserDto[]> {
   const { auth, db } = requireAdminServices();
 
-  const [usersResult, usersSnap, instSnap] = await Promise.all([
+  const [usersResult, usersSnap, instSnap, centersSnap] = await Promise.all([
     auth.listUsers(1000),
     db.collection('users').get(),
     db.collection('institutions').get(),
+    db.collection('centers').get(),
   ]);
 
   const instMap = new Map<string, string>();
   for (const doc of instSnap.docs) {
     const data = doc.data();
     instMap.set(doc.id, String(data.name ?? doc.id));
+  }
+
+  const centerMap = new Map<string, string>();
+  for (const doc of centersSnap.docs) {
+    const data = doc.data();
+    centerMap.set(doc.id, String(data.name ?? doc.id));
   }
 
   const dbMap = new Map<string, Record<string, unknown>>();
@@ -280,22 +323,36 @@ export async function listAllManagedUsers(actor: AuthenticatedUser): Promise<Man
 
   for (const authUser of usersResult.users) {
     seenUids.add(authUser.uid);
-    merged.push(mergeManagedUser(authUser, dbMap.get(authUser.uid) ?? null, instMap));
+    merged.push(mergeManagedUser(authUser, dbMap.get(authUser.uid) ?? null, instMap, centerMap));
   }
 
   for (const [uid, dbData] of dbMap.entries()) {
     if (!seenUids.has(uid)) {
-      merged.push(mergeManagedUser(null, { ...dbData, uid }, instMap));
+      merged.push(mergeManagedUser(null, { ...dbData, uid }, instMap, centerMap));
     }
   }
 
   const visible =
-    actor.role === 'super_admin' || !actor.institutionId
+    actor.role === 'super_admin'
       ? merged
-      : merged.filter((u) => u.institutionId === actor.institutionId);
+      : merged.filter((u) => {
+          if (actor.institutionId && u.institutionId && u.institutionId !== actor.institutionId) {
+            return false;
+          }
+          if (actor.centerIds.length > 0 && u.centerIds.length > 0) {
+            return u.centerIds.some((cid) => actor.centerIds.includes(cid));
+          }
+          return true;
+        });
 
   return visible.sort((a, b) => {
-    const rank = { super_admin: 0, admin: 1, counselor: 2, viewer: 3 };
+    const rank: Record<PlatformRole, number> = {
+      super_admin: 0,
+      admin: 1,
+      lead: 2,
+      counselor: 3,
+      viewer: 4,
+    };
     if (rank[a.role] !== rank[b.role]) return rank[a.role] - rank[b.role];
     return a.email.localeCompare(b.email);
   });
@@ -306,10 +363,11 @@ export async function getManagedUserDetail(
   uid: string
 ): Promise<ManagedUserDto> {
   const { auth, db } = requireAdminServices();
-  const [authUser, userDoc, instSnap, studentsSnap] = await Promise.all([
+  const [authUser, userDoc, instSnap, centersSnap, studentsSnap] = await Promise.all([
     auth.getUser(uid).catch(() => null),
     db.doc(`users/${uid}`).get(),
     db.collection('institutions').get(),
+    db.collection('centers').get(),
     db.collection(`users/${uid}/students`).count().get().catch(() => null),
   ]);
 
@@ -321,25 +379,47 @@ export async function getManagedUserDetail(
   for (const doc of instSnap.docs) {
     instMap.set(doc.id, String(doc.data().name ?? doc.id));
   }
+  const centerMap = new Map<string, string>();
+  for (const doc of centersSnap.docs) {
+    centerMap.set(doc.id, String(doc.data().name ?? doc.id));
+  }
 
   const dto = mergeManagedUser(
     authUser,
     userDoc.exists ? (userDoc.data() as Record<string, unknown>) : null,
-    instMap
+    instMap,
+    centerMap
   );
   ensureInstitutionScope(actor, dto.institutionId, 'viewing user details');
+  if (
+    actor.role !== 'super_admin' &&
+    actor.centerIds.length > 0 &&
+    dto.centerIds.length > 0 &&
+    !dto.centerIds.some((cid) => actor.centerIds.includes(cid))
+  ) {
+    throw new AdminOperationError(
+      403,
+      'CENTER_BOUNDARY',
+      'Cross-center user access denied.'
+    );
+  }
   dto.studentCount = studentsSnap ? studentsSnap.data().count : 0;
   return dto;
 }
 
 export async function getAdminDashboardOverview(actor: AuthenticatedUser) {
   const { db } = requireAdminServices();
-  const [users, institutions, invitations, logs] = await Promise.all([
+  const [users, institutions, centersSnap, invitations, logs] = await Promise.all([
     listAllManagedUsers(actor),
     listInstitutions(actor),
+    db.collection('centers').get(),
     listInvitations(actor),
     listAuditLogs(actor, 12),
   ]);
+
+  const centersList = centersSnap.docs
+    .map((d) => ({ id: d.id, status: String(d.data()?.status ?? 'active') }))
+    .filter((c) => actor.role === 'super_admin' || actor.centerIds.includes(c.id));
 
   const now = Date.now();
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -353,11 +433,13 @@ export async function getAdminDashboardOverview(actor: AuthenticatedUser) {
       totalSuperAdmins: users.filter((u) => u.role === 'super_admin' && u.status !== 'deleted').length,
       totalInstitutions: institutions.length,
       activeInstitutions: institutions.filter((i) => i.status === 'active').length,
+      totalCenters: centersList.length,
+      activeCenters: centersList.filter((c) => c.status === 'active').length,
       recentUsers7d: users.filter((u) => {
         if (!u.createdAt || u.status === 'deleted') return false;
         return now - new Date(u.createdAt).getTime() <= sevenDaysMs;
       }).length,
-      pendingInvitations: invitations.filter((inv) => inv.status === 'pending').length,
+      pendingInvitations: invitations.filter((inv) => inv.status === 'pending' || inv.status === 'sent').length,
     },
     recentActivity: logs,
     settingsDocExists: (await db.doc('platformConfig/security').get()).exists,
@@ -368,7 +450,12 @@ export async function createInvitationOrUser(params: {
   actor: AuthenticatedUser;
   name: string;
   email: string;
+  temporaryPassword?: string;
   institutionId: string | null;
+  centerIds?: string[];
+  primaryCenterId?: string | null;
+  designation?: string;
+  phone?: string;
   role: PlatformRole;
   permissions?: AdminPermission[];
   provisionMethod: 'invite' | 'direct';
@@ -400,6 +487,43 @@ export async function createInvitationOrUser(params: {
 
   ensureInstitutionScope(params.actor, effectiveInstitutionId, 'creating user');
 
+  let requestedCenters = Array.isArray(params.centerIds)
+    ? Array.from(new Set(params.centerIds.map((c) => c.trim()).filter(Boolean)))
+    : [];
+
+  if (requestedCenters.length === 0) {
+    if (params.role === 'super_admin') {
+      requestedCenters = [...DEFAULT_CENTER_IDS];
+    } else if (params.actor.centerIds.length > 0) {
+      requestedCenters = [params.actor.centerIds[0]];
+    } else {
+      requestedCenters = [DEFAULT_CENTER_IDS[0]];
+    }
+  }
+
+  if (params.actor.role !== 'super_admin' && params.actor.centerIds.length > 0) {
+    const unauthorizedCenter = requestedCenters.find((cid) => !params.actor.centerIds.includes(cid));
+    if (unauthorizedCenter) {
+      throw new AdminOperationError(
+        403,
+        'CENTER_ESCALATION_DENIED',
+        `You cannot assign users to center ${unauthorizedCenter} outside your scope.`
+      );
+    }
+  }
+
+  // Validate requested centers exist and fetch readable names
+  const centerNameMap = new Map<string, string>();
+  const centerSnap = await db.collection('centers').get();
+  for (const doc of centerSnap.docs) {
+    centerNameMap.set(doc.id, String(doc.data()?.name ?? doc.id));
+  }
+  const centerNames = requestedCenters.map((cid) => centerNameMap.get(cid) ?? centerIdToDisplayName(cid));
+  const primaryCenterId =
+    params.primaryCenterId && requestedCenters.includes(params.primaryCenterId)
+      ? params.primaryCenterId
+      : requestedCenters[0] ?? null;
+
   let institutionName: string | null = null;
   if (effectiveInstitutionId) {
     const instDoc = await db.doc(`institutions/${effectiveInstitutionId}`).get();
@@ -426,18 +550,19 @@ export async function createInvitationOrUser(params: {
   const now = new Date();
   const expiresAt = new Date(now.getTime() + (params.expiresInDays ?? 7) * 24 * 60 * 60 * 1000);
 
-  // Revoke previous active pending invitations for the same email
+  // Revoke previous active pending/sent invitations for the same email
   const existingInvites = await db
     .collection('invitations')
     .where('email', '==', targetEmail)
-    .where('status', '==', 'pending')
     .get();
   for (const doc of existingInvites.docs) {
-    await doc.ref.update({ status: 'revoked', revokedAt: now.toISOString() });
+    const st = String(doc.data()?.status ?? '');
+    if (st === 'pending' || st === 'sent') {
+      await doc.ref.update({ status: 'revoked', revokedAt: now.toISOString() });
+    }
   }
 
   let provisionedUid: string | null = null;
-  let passwordSetupLink: string | null = null;
 
   if (params.provisionMethod === 'direct') {
     const existingUser = await auth.getUserByEmail(targetEmail).catch(() => null);
@@ -449,8 +574,18 @@ export async function createInvitationOrUser(params: {
       );
     }
 
+    const tempPass = params.temporaryPassword?.trim() || '';
+    if (tempPass.length < 8) {
+      throw new AdminOperationError(
+        400,
+        'TEMPORARY_PASSWORD_REQUIRED',
+        'A temporary password of at least 8 characters is required when provisioning an account.'
+      );
+    }
+
     const createdUser = await auth.createUser({
       email: targetEmail,
+      password: tempPass,
       displayName: params.name.trim(),
       emailVerified: false,
       disabled: false,
@@ -459,6 +594,8 @@ export async function createInvitationOrUser(params: {
     await auth.setCustomUserClaims(createdUser.uid, {
       role: params.role,
       institutionId: effectiveInstitutionId,
+      centerIds: requestedCenters,
+      mustChangePassword: true,
       disabled: false,
     });
     await db.doc(`users/${createdUser.uid}`).set(
@@ -470,6 +607,11 @@ export async function createInvitationOrUser(params: {
         role: params.role,
         permissions: resolvedPerms,
         institutionId: effectiveInstitutionId,
+        centerIds: requestedCenters,
+        primaryCenterId,
+        designation: params.designation?.trim() ?? '',
+        phone: params.phone?.trim() ?? '',
+        mustChangePassword: true,
         status: 'active',
         emailVerified: false,
         invitedBy: params.actor.uid,
@@ -478,28 +620,52 @@ export async function createInvitationOrUser(params: {
       },
       { merge: true }
     );
-    passwordSetupLink = await auth.generatePasswordResetLink(targetEmail);
   }
+
+  const baseUrl = buildPublicAppUrl(params.req);
+  const inviteUrl = `${baseUrl}/?inviteToken=${rawToken}`;
+
+  const roleLabels: Record<PlatformRole, string> = {
+    super_admin: 'Super Admin',
+    admin: 'Administrator',
+    lead: 'Team Lead',
+    counselor: 'Admissions Counselor',
+    viewer: 'Viewer',
+  };
+
+  const mailOutcome = await sendInvitationEmail({
+    toEmail: targetEmail,
+    recipientName: params.name.trim(),
+    roleLabel: roleLabels[params.role],
+    centerNames,
+    inviteUrl,
+    invitedByEmail: params.actor.email,
+    expiresAtIso: expiresAt.toISOString(),
+  });
+
+  const initialInviteStatus: InvitationDto['status'] = mailOutcome.delivered ? 'sent' : 'pending';
 
   const inviteRef = await db.collection('invitations').add({
     email: targetEmail,
     name: params.name.trim(),
+    uid: provisionedUid,
     institutionId: effectiveInstitutionId,
     institutionName,
+    centerIds: requestedCenters,
+    centerNames,
+    designation: params.designation?.trim() ?? '',
     role: params.role,
     permissions: resolvedPerms,
     tokenHash,
-    status: params.provisionMethod === 'direct' ? 'accepted' : 'pending',
+    status: initialInviteStatus,
+    emailDeliveryStatus: mailOutcome.status,
     invitedByUid: params.actor.uid,
     invitedByEmail: params.actor.email,
     createdAt: now.toISOString(),
     expiresAt: expiresAt.toISOString(),
-    acceptedAt: params.provisionMethod === 'direct' ? now.toISOString() : null,
+    acceptedAt: null,
     revokedAt: null,
   });
-
-  const baseUrl = buildPublicAppUrl(params.req);
-  const inviteUrl = `${baseUrl}/?inviteToken=${rawToken}`;
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -513,17 +679,20 @@ export async function createInvitationOrUser(params: {
     requestId: params.req?.requestId,
     after: {
       role: params.role,
+      centerIds: requestedCenters,
       institutionId: effectiveInstitutionId,
       provisionMethod: params.provisionMethod,
+      emailDeliveryStatus: mailOutcome.status,
     },
   });
 
   return {
     invitationId: inviteRef.id,
     uid: provisionedUid,
-    inviteUrl: params.provisionMethod === 'invite' ? inviteUrl : passwordSetupLink,
+    inviteUrl,
     expiresAt: expiresAt.toISOString(),
-    status: params.provisionMethod === 'direct' ? 'accepted' : 'pending',
+    status: initialInviteStatus,
+    emailDeliveryStatus: mailOutcome.status,
   };
 }
 
@@ -532,8 +701,13 @@ export async function updateManagedUser(params: {
   uid: string;
   displayName?: string;
   institutionId?: string | null;
+  centerIds?: string[];
+  primaryCenterId?: string | null;
+  designation?: string;
+  phone?: string;
   role?: PlatformRole;
   status?: 'active' | 'disabled';
+  mustChangePassword?: boolean;
   req?: Request;
 }) {
   const { auth, db } = requireAdminServices();
@@ -585,11 +759,40 @@ export async function updateManagedUser(params: {
         : target.institutionId
       : target.institutionId;
 
+  let nextCenterIds = target.centerIds;
+  if (params.centerIds !== undefined) {
+    const cleaned = Array.from(new Set(params.centerIds.map((c) => c.trim()).filter(Boolean)));
+    if (params.actor.role !== 'super_admin' && params.actor.centerIds.length > 0) {
+      const bad = cleaned.find((cid) => !params.actor.centerIds.includes(cid));
+      if (bad) {
+        throw new AdminOperationError(
+          403,
+          'CENTER_ESCALATION_DENIED',
+          `Cannot assign center ${bad} outside your administrative scope.`
+        );
+      }
+    }
+    nextCenterIds = cleaned;
+  }
+
+  const nextPrimaryCenterId =
+    params.primaryCenterId !== undefined
+      ? params.primaryCenterId && nextCenterIds.includes(params.primaryCenterId)
+        ? params.primaryCenterId
+        : nextCenterIds[0] ?? null
+      : target.primaryCenterId && nextCenterIds.includes(target.primaryCenterId)
+        ? target.primaryCenterId
+        : nextCenterIds[0] ?? null;
+
   const nextStatus = params.status ?? (target.status === 'deleted' ? 'active' : target.status);
   const nextPerms =
     nextRole === target.role
       ? target.permissions
       : [...ROLE_DEFAULT_PERMISSIONS[nextRole]];
+  const nextMustChange =
+    params.mustChangePassword !== undefined
+      ? params.mustChangePassword
+      : Boolean(target.mustChangePassword);
 
   const authUser = await auth.getUser(params.uid).catch(() => null);
   if (authUser) {
@@ -604,9 +807,11 @@ export async function updateManagedUser(params: {
       ...existingClaims,
       role: nextRole,
       institutionId: nextInstitutionId,
+      centerIds: nextCenterIds,
+      mustChangePassword: nextMustChange,
       disabled: nextStatus === 'disabled',
     });
-    if (nextStatus === 'disabled' || nextRole !== target.role) {
+    if (nextStatus === 'disabled' || nextRole !== target.role || params.centerIds !== undefined) {
       await auth.revokeRefreshTokens(params.uid);
     }
   }
@@ -619,6 +824,11 @@ export async function updateManagedUser(params: {
       role: nextRole,
       permissions: nextPerms,
       institutionId: nextInstitutionId,
+      centerIds: nextCenterIds,
+      primaryCenterId: nextPrimaryCenterId,
+      ...(params.designation !== undefined ? { designation: params.designation.trim() } : {}),
+      ...(params.phone !== undefined ? { phone: params.phone.trim() } : {}),
+      mustChangePassword: nextMustChange,
       status: nextStatus,
       updatedAt: new Date().toISOString(),
     },
@@ -638,12 +848,14 @@ export async function updateManagedUser(params: {
     before: {
       displayName: target.displayName,
       institutionId: target.institutionId,
+      centerIds: target.centerIds,
       role: target.role,
       status: target.status,
     },
     after: {
       displayName: params.displayName?.trim() || target.displayName,
       institutionId: nextInstitutionId,
+      centerIds: nextCenterIds,
       role: nextRole,
       status: nextStatus,
     },
@@ -951,7 +1163,7 @@ export async function promoteUserToAdmin(params: {
 export async function demoteAdminUser(params: {
   actor: AuthenticatedUser;
   uid: string;
-  nextRole: 'counselor' | 'viewer';
+  nextRole: 'lead' | 'counselor' | 'viewer';
   revokeTokens: boolean;
   reason?: string;
   req?: Request;
@@ -1237,18 +1449,31 @@ export async function listInvitations(actor: AuthenticatedUser): Promise<Invitat
     const d = doc.data();
     const expiresAt = isoOrNull(d.expiresAt) ?? new Date().toISOString();
     let status = (d.status as InvitationDto['status']) || 'pending';
-    if (status === 'pending' && new Date(expiresAt).getTime() < nowMs) {
+    if ((status === 'pending' || status === 'sent') && new Date(expiresAt).getTime() < nowMs) {
       status = 'expired';
     }
+    const centerIds = Array.isArray(d.centerIds) ? d.centerIds.map(String) : [];
+    const centerNames = Array.isArray(d.centerNames)
+      ? d.centerNames.map(String)
+      : centerIds.map(centerIdToDisplayName);
     return {
       id: doc.id,
       email: String(d.email ?? ''),
       name: String(d.name ?? ''),
       institutionId: typeof d.institutionId === 'string' ? d.institutionId : null,
       institutionName: typeof d.institutionName === 'string' ? d.institutionName : null,
+      centerIds,
+      centerNames,
+      designation: typeof d.designation === 'string' ? d.designation : undefined,
       role: normalizeRole(d.role),
       permissions: sanitizePermissions(d.permissions, normalizeRole(d.role)),
       status,
+      emailDeliveryStatus:
+        d.emailDeliveryStatus === 'sent' ||
+        d.emailDeliveryStatus === 'not_configured' ||
+        d.emailDeliveryStatus === 'failed'
+          ? d.emailDeliveryStatus
+          : undefined,
       invitedByUid: String(d.invitedByUid ?? ''),
       invitedByEmail: String(d.invitedByEmail ?? ''),
       createdAt: isoOrNull(d.createdAt) ?? new Date().toISOString(),
@@ -1259,9 +1484,17 @@ export async function listInvitations(actor: AuthenticatedUser): Promise<Invitat
   });
 
   const filtered =
-    actor.role === 'super_admin' || !actor.institutionId
+    actor.role === 'super_admin'
       ? list
-      : list.filter((i) => i.institutionId === actor.institutionId);
+      : list.filter((i) => {
+          if (actor.institutionId && i.institutionId && i.institutionId !== actor.institutionId) {
+            return false;
+          }
+          if (actor.centerIds.length > 0 && i.centerIds.length > 0) {
+            return i.centerIds.some((cid) => actor.centerIds.includes(cid));
+          }
+          return true;
+        });
 
   return filtered.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
@@ -1289,14 +1522,32 @@ export async function resendInvitation(params: {
 
   const rawToken = crypto.randomBytes(32).toString('hex');
   const nextExpiry = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  const inviteUrl = `${buildPublicAppUrl(params.req)}/?inviteToken=${rawToken}`;
+  const centerIds = Array.isArray(d.centerIds) ? d.centerIds.map(String) : [];
+  const centerNames = Array.isArray(d.centerNames)
+    ? d.centerNames.map(String)
+    : centerIds.map(centerIdToDisplayName);
+  const role = normalizeRole(d.role);
+
+  const mailOutcome = await sendInvitationEmail({
+    toEmail: String(d.email ?? ''),
+    recipientName: String(d.name ?? ''),
+    roleLabel: role.replace('_', ' '),
+    centerNames,
+    inviteUrl,
+    invitedByEmail: params.actor.email,
+    expiresAtIso: nextExpiry,
+  });
+  const nextStatus = mailOutcome.delivered ? 'sent' : 'pending';
+
   await ref.update({
     tokenHash: hashInvitationToken(rawToken),
-    status: 'pending',
+    status: nextStatus,
+    emailDeliveryStatus: mailOutcome.status,
     expiresAt: nextExpiry,
     revokedAt: null,
   });
 
-  const inviteUrl = `${buildPublicAppUrl(params.req)}/?inviteToken=${rawToken}`;
   await writeAuditLog({
     actorUid: params.actor.uid,
     actorEmail: params.actor.email,
@@ -1307,10 +1558,10 @@ export async function resendInvitation(params: {
     targetLabel: String(d.email ?? params.id),
     status: 'success',
     requestId: params.req?.requestId,
-    after: { expiresAt: nextExpiry },
+    after: { expiresAt: nextExpiry, status: nextStatus },
   });
 
-  return { id: params.id, inviteUrl, expiresAt: nextExpiry };
+  return { id: params.id, inviteUrl, expiresAt: nextExpiry, status: nextStatus };
 }
 
 export async function revokeInvitation(params: {
@@ -1384,7 +1635,7 @@ export async function acceptInvitationToken(params: {
       throw new AdminOperationError(404, 'INVITE_INVALID', 'Invitation not found.');
     }
     const inv = freshSnap.data() as Record<string, unknown>;
-    if (inv.status !== 'pending') {
+    if (inv.status !== 'pending' && inv.status !== 'sent') {
       throw new AdminOperationError(
         409,
         'INVITE_UNAVAILABLE',
@@ -1418,6 +1669,10 @@ export async function acceptInvitationToken(params: {
     const assignedRole = normalizeRole(inv.role);
     const assignedPerms = sanitizePermissions(inv.permissions, assignedRole);
     const assignedInstId = typeof inv.institutionId === 'string' ? inv.institutionId : null;
+    const assignedCenterIds = Array.isArray(inv.centerIds)
+      ? inv.centerIds.map(String).filter(Boolean)
+      : [...DEFAULT_CENTER_IDS];
+    const assignedDesignation = typeof inv.designation === 'string' ? inv.designation : '';
     const acceptedAt = new Date().toISOString();
 
     tx.update(inviteDoc.ref, {
@@ -1434,6 +1689,9 @@ export async function acceptInvitationToken(params: {
         role: assignedRole,
         permissions: assignedPerms,
         institutionId: assignedInstId,
+        centerIds: assignedCenterIds,
+        primaryCenterId: assignedCenterIds[0] ?? null,
+        ...(assignedDesignation ? { designation: assignedDesignation } : {}),
         status: 'active',
         emailVerified: true,
         updatedAt: acceptedAt,
@@ -1445,6 +1703,7 @@ export async function acceptInvitationToken(params: {
       role: assignedRole,
       permissions: assignedPerms,
       institutionId: assignedInstId,
+      centerIds: assignedCenterIds,
       acceptedAt,
     };
   });
@@ -1454,6 +1713,7 @@ export async function acceptInvitationToken(params: {
     ...(authUser.customClaims ?? {}),
     role: result.role,
     institutionId: result.institutionId,
+    centerIds: result.centerIds,
     disabled: false,
   });
 
@@ -1521,7 +1781,7 @@ export async function getPlatformSecuritySettings(): Promise<PlatformSecuritySet
   if (!hasAdminServiceAccountCredentials()) {
     return {
       requireEmailVerifiedForPrivilege: true,
-      allowPublicSignup: process.env.VITE_PUBLIC_SIGNUP_ENABLED !== 'false',
+      allowPublicSignup: false,
       reauthWindowMinutes: 30,
       allowedDomains: (process.env.ALLOWED_EMAIL_DOMAINS ?? '')
         .split(',')
@@ -1536,7 +1796,7 @@ export async function getPlatformSecuritySettings(): Promise<PlatformSecuritySet
   if (!snap.exists) {
     return {
       requireEmailVerifiedForPrivilege: true,
-      allowPublicSignup: process.env.VITE_PUBLIC_SIGNUP_ENABLED !== 'false',
+      allowPublicSignup: false,
       reauthWindowMinutes: 30,
       allowedDomains: (process.env.ALLOWED_EMAIL_DOMAINS ?? '')
         .split(',')
@@ -1549,7 +1809,7 @@ export async function getPlatformSecuritySettings(): Promise<PlatformSecuritySet
   const d = snap.data() as Record<string, unknown>;
   return {
     requireEmailVerifiedForPrivilege: d.requireEmailVerifiedForPrivilege !== false,
-    allowPublicSignup: d.allowPublicSignup !== false,
+    allowPublicSignup: d.allowPublicSignup === true,
     reauthWindowMinutes:
       typeof d.reauthWindowMinutes === 'number' ? d.reauthWindowMinutes : 30,
     allowedDomains: Array.isArray(d.allowedDomains) ? d.allowedDomains.map(String) : [],
@@ -1620,17 +1880,97 @@ export interface SessionBootstrapResult {
   role: PlatformRole;
   permissions: AdminPermission[];
   institutionId: string | null;
+  centerIds: string[];
+  primaryCenterId: string | null;
+  designation?: string;
+  phone?: string;
+  mustChangePassword: boolean;
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
   adminCredentialsConfigured: boolean;
-  authState: 'authorized' | 'pending_approval' | 'onboarding_required' | 'access_denied';
+  authState:
+    | 'authorized'
+    | 'password_change_required'
+    | 'pending_approval'
+    | 'onboarding_required'
+    | 'access_denied';
   profileExisted: boolean;
   statusMessage?: string;
 }
 
+export async function completeFirstLoginActivation(params: {
+  actor: AuthenticatedUser;
+  req?: Request;
+}): Promise<SessionBootstrapResult> {
+  const { auth, db } = requireAdminServices();
+  const nowIso = new Date().toISOString();
+  const userRef = db.doc(`users/${params.actor.uid}`);
+  const snap = await userRef.get();
+  if (!snap.exists) {
+    throw new AdminOperationError(404, 'USER_NOT_FOUND', 'User profile not found.');
+  }
+
+  await userRef.set(
+    {
+      mustChangePassword: false,
+      emailVerified: true,
+      activatedAt: nowIso,
+      updatedAt: nowIso,
+    },
+    { merge: true }
+  );
+
+  const authUser = await auth.getUser(params.actor.uid);
+  await auth.updateUser(params.actor.uid, { emailVerified: true }).catch(() => {});
+  await auth.setCustomUserClaims(params.actor.uid, {
+    ...(authUser.customClaims ?? {}),
+    role: params.actor.role,
+    institutionId: params.actor.institutionId,
+    centerIds: params.actor.centerIds,
+    mustChangePassword: false,
+    disabled: false,
+  });
+
+  // Mark pending/sent invitations for this email as accepted
+  const emailLower = params.actor.email.trim().toLowerCase();
+  if (emailLower) {
+    const invSnap = await db.collection('invitations').where('email', '==', emailLower).get();
+    for (const invDoc of invSnap.docs) {
+      const st = String(invDoc.data()?.status ?? '');
+      if (st === 'pending' || st === 'sent') {
+        await invDoc.ref.update({
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: params.actor.uid,
+        });
+      }
+    }
+  }
+
+  await writeAuditLog({
+    actorUid: params.actor.uid,
+    actorEmail: params.actor.email,
+    actorRole: params.actor.role,
+    action: 'ACCOUNT_ACTIVATED',
+    targetType: 'user',
+    targetId: params.actor.uid,
+    targetLabel: params.actor.email,
+    status: 'success',
+    requestId: params.req?.requestId,
+    after: { mustChangePassword: false },
+  });
+
+  const updatedActor: AuthenticatedUser = {
+    ...params.actor,
+    mustChangePassword: false,
+    emailVerified: true,
+  };
+  return bootstrapUserSessionOnLogin(updatedActor, params.req);
+}
+
 /**
- * Idempotently verifies and initializes an authenticated user's server-side profile
- * on first login while enforcing platform onboarding, approval, and domain policies.
+ * Idempotently verifies an authenticated user's server-side profile while enforcing
+ * admin-only provisioning (blocking public/unapproved Google or email registrations).
  */
 export async function bootstrapUserSessionOnLogin(
   actor: AuthenticatedUser,
@@ -1640,25 +1980,31 @@ export async function bootstrapUserSessionOnLogin(
     return {
       ...actor,
       adminCredentialsConfigured: false,
-      authState: 'authorized',
+      authState: actor.mustChangePassword ? 'password_change_required' : 'authorized',
       profileExisted: false,
     };
   }
 
-  const { db } = requireAdminServices();
+  const { auth, db } = requireAdminServices();
   const settings = await getPlatformSecuritySettings();
   const emailLower = actor.email.trim().toLowerCase();
   const emailDomain = emailLower.includes('@') ? emailLower.split('@')[1] : '';
 
-  const pendingInvSnap = emailLower
-    ? await db
-        .collection('invitations')
-        .where('email', '==', emailLower)
-        .where('status', '==', 'pending')
-        .limit(1)
-        .get()
-    : null;
-  const hasPendingInvite = Boolean(pendingInvSnap && !pendingInvSnap.empty);
+  let pendingInviteDoc: { id: string; data: Record<string, unknown> } | null = null;
+  if (emailLower) {
+    const invSnap = await db.collection('invitations').where('email', '==', emailLower).get();
+    const nowMs = Date.now();
+    for (const d of invSnap.docs) {
+      const data = d.data() as Record<string, unknown>;
+      const st = String(data.status ?? '');
+      const exp = isoOrNull(data.expiresAt);
+      if ((st === 'pending' || st === 'sent') && (!exp || new Date(exp).getTime() >= nowMs)) {
+        pendingInviteDoc = { id: d.id, data };
+        break;
+      }
+    }
+  }
+  const hasPendingInvite = Boolean(pendingInviteDoc);
 
   const userRef = db.doc(`users/${actor.uid}`);
   const outcome = await db.runTransaction(async (tx) => {
@@ -1675,6 +2021,11 @@ export async function bootstrapUserSessionOnLogin(
           role: 'viewer' as PlatformRole,
           permissions: [] as AdminPermission[],
           institutionId: null as string | null,
+          centerIds: [] as string[],
+          primaryCenterId: null as string | null,
+          mustChangePassword: false,
+          designation: undefined as string | undefined,
+          phone: undefined as string | undefined,
           isProtected: false,
           statusMessage: 'Your account is currently disabled or archived.',
         };
@@ -1686,9 +2037,14 @@ export async function bootstrapUserSessionOnLogin(
           role: 'viewer' as PlatformRole,
           permissions: [] as AdminPermission[],
           institutionId: null as string | null,
+          centerIds: [] as string[],
+          primaryCenterId: null as string | null,
+          mustChangePassword: false,
+          designation: undefined as string | undefined,
+          phone: undefined as string | undefined,
           isProtected: false,
           statusMessage:
-            'Your account has been created and is awaiting administrator approval before accessing CounselIQ.',
+            'Your account is awaiting administrator approval before accessing CounselIQ.',
         };
       }
 
@@ -1702,26 +2058,48 @@ export async function bootstrapUserSessionOnLogin(
           ? data.institutionId.trim()
           : actor.institutionId;
 
-      tx.set(
-        userRef,
-        {
-          emailVerified: actor.emailVerified,
-          updatedAt: nowIso,
-        },
-        { merge: true }
-      );
+      const existingCenterIds = Array.isArray(data.centerIds)
+        ? data.centerIds.map(String).filter(Boolean)
+        : [];
+      const resolvedCenters =
+        existingCenterIds.length > 0 ? existingCenterIds : [...DEFAULT_CENTER_IDS];
+      const resolvedPrimaryCenter =
+        typeof data.primaryCenterId === 'string' && resolvedCenters.includes(data.primaryCenterId)
+          ? data.primaryCenterId
+          : resolvedCenters[0] ?? null;
+      const mustChange = data.mustChangePassword === true;
+
+      const patch: Record<string, unknown> = {
+        emailVerified: actor.emailVerified,
+        updatedAt: nowIso,
+      };
+      if (!data.role) patch.role = resolvedRole;
+      if (existingCenterIds.length === 0) {
+        patch.centerIds = resolvedCenters;
+        patch.primaryCenterId = resolvedPrimaryCenter;
+      }
+      if (data.mustChangePassword === undefined) {
+        patch.mustChangePassword = false;
+      }
+
+      tx.set(userRef, patch, { merge: true });
 
       return {
-        authState: 'authorized' as const,
+        authState: mustChange ? ('password_change_required' as const) : ('authorized' as const),
         profileExisted: true,
         role: resolvedRole,
         permissions: resolvedPerms,
         institutionId: resolvedInst,
+        centerIds: resolvedCenters,
+        primaryCenterId: resolvedPrimaryCenter,
+        mustChangePassword: mustChange,
+        designation: typeof data.designation === 'string' ? data.designation : undefined,
+        phone: typeof data.phone === 'string' ? data.phone : undefined,
         isProtected: data.isProtectedInitialSuperAdmin === true,
       };
     }
 
-    // First-time user profile initialization (never auto-promotes privileges)
+    // Unprovisioned account: strictly block public self-registration and unauthorized Google logins
     const allowedDomains = settings.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
     const domainAllowed =
       allowedDomains.length === 0 || (Boolean(emailDomain) && allowedDomains.includes(emailDomain));
@@ -1734,50 +2112,60 @@ export async function bootstrapUserSessionOnLogin(
         role: 'viewer' as PlatformRole,
         permissions: [] as AdminPermission[],
         institutionId: null as string | null,
+        centerIds: [] as string[],
+        primaryCenterId: null as string | null,
+        mustChangePassword: false,
+        designation: undefined as string | undefined,
+        phone: undefined as string | undefined,
         isProtected: false,
-        statusMessage: 'Your email domain is not authorized for this CounselIQ institution workspace.',
+        statusMessage: 'Your email domain is not authorized for this CounselIQ workspace.',
       };
     }
 
     if (!settings.allowPublicSignup && !hasPendingInvite && !isExistingPrivileged) {
-      tx.set(userRef, {
-        uid: actor.uid,
-        email: emailLower,
-        displayName: actor.displayName || emailLower.split('@')[0] || 'Counselor',
-        photoURL: '',
-        role: 'viewer',
-        permissions: [],
-        institutionId: null,
-        status: 'pending_approval',
-        emailVerified: actor.emailVerified,
-        createdAt: nowIso,
-        updatedAt: nowIso,
-        lastLoginAt: FieldValue.serverTimestamp(),
-      });
-
       return {
-        authState: 'pending_approval' as const,
+        authState: 'access_denied' as const,
         profileExisted: false,
         role: 'viewer' as PlatformRole,
         permissions: [] as AdminPermission[],
         institutionId: null as string | null,
+        centerIds: [] as string[],
+        primaryCenterId: null as string | null,
+        mustChangePassword: false,
+        designation: undefined as string | undefined,
+        phone: undefined as string | undefined,
         isProtected: false,
         statusMessage:
-          'Public self-registration is restricted. Your account is pending administrator approval.',
+          'Account creation is restricted to Administrators. Your email has not been provisioned for CounselIQ.',
       };
     }
 
-    const initialRole: PlatformRole = isExistingPrivileged ? actor.role : 'counselor';
-    const initialPerms = sanitizePermissions(actor.permissions, initialRole);
+    const invData = pendingInviteDoc?.data;
+    const initialRole: PlatformRole = isExistingPrivileged
+      ? actor.role
+      : invData?.role
+        ? normalizeRole(invData.role)
+        : 'counselor';
+    const initialPerms = sanitizePermissions(invData?.permissions ?? actor.permissions, initialRole);
+    const initialCenters =
+      Array.isArray(invData?.centerIds) && invData.centerIds.length > 0
+        ? invData.centerIds.map(String)
+        : [...DEFAULT_CENTER_IDS];
+    const initialInstId =
+      typeof invData?.institutionId === 'string' ? invData.institutionId : actor.institutionId ?? null;
 
     tx.set(userRef, {
       uid: actor.uid,
       email: emailLower,
-      displayName: actor.displayName || emailLower.split('@')[0] || 'Counselor',
+      displayName: String(invData?.name || actor.displayName || emailLower.split('@')[0] || 'Counselor'),
       photoURL: '',
       role: initialRole,
       permissions: initialPerms,
-      institutionId: actor.institutionId ?? null,
+      institutionId: initialInstId,
+      centerIds: initialCenters,
+      primaryCenterId: initialCenters[0] ?? null,
+      designation: typeof invData?.designation === 'string' ? invData.designation : '',
+      mustChangePassword: false,
       status: 'active',
       emailVerified: actor.emailVerified,
       createdAt: nowIso,
@@ -1785,17 +2173,40 @@ export async function bootstrapUserSessionOnLogin(
       lastLoginAt: FieldValue.serverTimestamp(),
     });
 
+    if (pendingInviteDoc) {
+      tx.update(db.doc(`invitations/${pendingInviteDoc.id}`), {
+        status: 'accepted',
+        acceptedAt: nowIso,
+        acceptedByUid: actor.uid,
+      });
+    }
+
     return {
-      authState: hasPendingInvite && initialRole === 'counselor' ? ('authorized' as const) : ('authorized' as const),
+      authState: 'authorized' as const,
       profileExisted: false,
       role: initialRole,
       permissions: initialPerms,
-      institutionId: actor.institutionId ?? null,
+      institutionId: initialInstId,
+      centerIds: initialCenters,
+      primaryCenterId: initialCenters[0] ?? null,
+      mustChangePassword: false,
+      designation: typeof invData?.designation === 'string' ? invData.designation : undefined,
+      phone: undefined as string | undefined,
       isProtected: false,
     };
   });
 
-  if (!outcome.profileExisted && outcome.authState === 'authorized') {
+  if (outcome.authState === 'authorized' && !outcome.profileExisted) {
+    await auth
+      .setCustomUserClaims(actor.uid, {
+        role: outcome.role,
+        institutionId: outcome.institutionId,
+        centerIds: outcome.centerIds,
+        mustChangePassword: false,
+        disabled: false,
+      })
+      .catch(() => {});
+
     void writeAuditLog({
       actorUid: actor.uid,
       actorEmail: emailLower,
@@ -1808,6 +2219,7 @@ export async function bootstrapUserSessionOnLogin(
       requestId: req?.requestId,
       after: {
         role: outcome.role,
+        centerIds: outcome.centerIds,
         institutionId: outcome.institutionId,
       },
     });
@@ -1821,6 +2233,11 @@ export async function bootstrapUserSessionOnLogin(
     role: outcome.role,
     permissions: outcome.permissions,
     institutionId: outcome.institutionId,
+    centerIds: outcome.centerIds,
+    primaryCenterId: outcome.primaryCenterId,
+    designation: outcome.designation,
+    phone: outcome.phone,
+    mustChangePassword: outcome.mustChangePassword,
     authTime: actor.authTime,
     isProtectedInitialSuperAdmin: outcome.isProtected,
     adminCredentialsConfigured: true,

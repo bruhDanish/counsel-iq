@@ -153,6 +153,7 @@ const LiveCopilotContext = createContext<LiveCopilotContextValue | null>(null);
 interface LiveCopilotProviderProps {
   children: ReactNode;
   userId: string | null;
+  demoToken?: string | null;
   students: StudentProfile[];
   selectedStudentId: string;
   onSelectStudent: (studentId: string) => void;
@@ -174,6 +175,7 @@ interface LiveCopilotProviderProps {
 export function LiveCopilotProvider({
   children,
   userId,
+  demoToken,
   students,
   selectedStudentId,
   onSelectStudent,
@@ -454,6 +456,7 @@ export function LiveCopilotProvider({
           knowledgeBase,
           checklistItems: checklist,
           studentContext: targetStudent ?? {},
+          demoToken,
         });
         if (
           assistSeqRef.current !== requestSeq ||

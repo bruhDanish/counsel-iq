@@ -1,32 +1,34 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import {
-  createUserWithEmailAndPassword,
-  sendEmailVerification,
   sendPasswordResetEmail,
   signInWithEmailAndPassword,
   signInWithPopup,
-  updateProfile,
 } from 'firebase/auth';
 import gsap from 'gsap';
 import { AnimatePresence, MotionConfig, motion } from 'motion/react';
 import {
   AlertCircle,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Database,
   Eye,
   EyeOff,
   Loader2,
   Lock,
   Mail,
-  User,
+  Sparkles,
 } from 'lucide-react';
 import { auth, googleProvider, isFirebaseConfigured } from '../lib/firebase';
+import type { DemoPersonaKey, DemoPersonaSummary } from '../types/demo';
+import { fetchDemoPersonas } from '../services/demoApi';
 import { diagAuth } from '../utils/authDiagnostics';
 import NeuralNetworkBackground from './NeuralNetworkBackground';
 import ThemeToggle from './ThemeToggle';
 
 interface AuthScreenProps {
   onContinueLocalDemo?: () => void;
+  onStartDemoSession?: (persona: DemoPersonaKey) => Promise<void>;
   isTransitioning?: boolean;
 }
 
@@ -62,26 +64,67 @@ function formatFirebaseAuthError(err: unknown): string {
 
 const EASE_OUT = [0.22, 1, 0.36, 1] as const;
 
-const PUBLIC_SIGNUP_ENABLED =
-  import.meta.env?.VITE_PUBLIC_SIGNUP_ENABLED?.trim().toLowerCase() !== 'false';
-
-const ALLOWED_SIGNUP_DOMAINS = (import.meta.env?.VITE_ALLOWED_EMAIL_DOMAINS ?? '')
-  .split(',')
-  .map((d: string) => d.trim().toLowerCase())
-  .filter(Boolean);
-
-function isEmailAllowedForSignup(rawEmail: string): boolean {
-  if (ALLOWED_SIGNUP_DOMAINS.length === 0) return true;
-  const domain = rawEmail.trim().toLowerCase().split('@')[1] ?? '';
-  return ALLOWED_SIGNUP_DOMAINS.includes(domain);
-}
+const FALLBACK_VISITOR_PERSONAS: DemoPersonaSummary[] = [
+  {
+    key: 'counselor',
+    label: 'Counselor',
+    role: 'counselor',
+    displayName: 'Meera Krishnan',
+    initials: 'MK',
+    designation: 'Senior Admissions Counselor',
+    email: 'meera.krishnan@demo.counseliq',
+    centerIds: ['ctr_bengaluru'],
+    centerSummary: 'Bengaluru Center',
+    summary: 'Scoped to assigned Bengaluru leads, calls, notepad, and assigned counselor tasks.',
+    permissions: [],
+  },
+  {
+    key: 'admin',
+    label: 'Admin',
+    role: 'admin',
+    displayName: 'Arjun Sengupta',
+    initials: 'AS',
+    designation: 'Regional Center Administrator',
+    email: 'arjun.sengupta@demo.counseliq',
+    centerIds: ['ctr_bengaluru', 'ctr_lucknow'],
+    centerSummary: 'Bengaluru & Lucknow',
+    summary: 'Center-level lead visibility, counselor task assignment, and center analytics.',
+    permissions: [],
+  },
+  {
+    key: 'lead',
+    label: 'Team Lead',
+    role: 'lead',
+    displayName: 'Neha Kapoor',
+    initials: 'NK',
+    designation: 'Counseling Team Lead',
+    email: 'neha.kapoor@demo.counseliq',
+    centerIds: ['ctr_noida'],
+    centerSummary: 'Noida Center',
+    summary: 'Manages Noida center pipeline, follow-ups, and counselor task execution.',
+    permissions: [],
+  },
+  {
+    key: 'super_admin',
+    label: 'Super Admin',
+    role: 'super_admin',
+    displayName: 'Vikramaditya Rao',
+    initials: 'VR',
+    designation: 'Platform Super Administrator',
+    email: 'vikramaditya.rao@demo.counseliq',
+    centerIds: ['ctr_bengaluru', 'ctr_lucknow', 'ctr_noida', 'ctr_pune'],
+    centerSummary: 'All 4 Centers',
+    summary: 'Organization-wide visibility across all centers, task oversight, and center creation.',
+    permissions: [],
+  },
+];
 
 export default function AuthScreen({
   onContinueLocalDemo,
+  onStartDemoSession,
   isTransitioning = false,
 }: AuthScreenProps) {
-  const [mode, setMode] = useState<'signin' | 'signup' | 'reset'>('signin');
-  const [displayName, setDisplayName] = useState('');
+  const [mode, setMode] = useState<'signin' | 'reset'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -89,6 +132,9 @@ export default function AuthScreen({
   const [authSuccess, setAuthSuccess] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [showVisitorDemo, setShowVisitorDemo] = useState(false);
+  const [demoPersonas, setDemoPersonas] = useState<DemoPersonaSummary[]>(FALLBACK_VISITOR_PERSONAS);
+  const [loadingDemoKey, setLoadingDemoKey] = useState<DemoPersonaKey | null>(null);
 
   const authStageRef = useRef<HTMLDivElement | null>(null);
   const loadingStatusRef = useRef<HTMLDivElement | null>(null);
@@ -144,15 +190,40 @@ export default function AuthScreen({
     return () => ctx.revert();
   }, [illuminated]);
 
-  const switchMode = (nextMode: 'signin' | 'signup' | 'reset') => {
+  useEffect(() => {
+    if (!showVisitorDemo || !onStartDemoSession) return;
+    let cancelled = false;
+    void fetchDemoPersonas()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list) && list.length > 0) {
+          setDemoPersonas(list);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [showVisitorDemo, onStartDemoSession]);
+
+  const switchMode = (nextMode: 'signin' | 'reset') => {
     if (isSubmitting || illuminated) return;
-    if (nextMode === 'signup' && !PUBLIC_SIGNUP_ENABLED) {
-      setErrorMsg('Self-service account creation is disabled. Please contact your institution administrator.');
-      return;
-    }
     setMode(nextMode);
     setErrorMsg(null);
     setInfoMsg(null);
+  };
+
+  const handleLaunchVisitorDemo = async (personaKey: DemoPersonaKey) => {
+    if (!onStartDemoSession || loadingDemoKey || isSubmitting) return;
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setLoadingDemoKey(personaKey);
+    try {
+      await onStartDemoSession(personaKey);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to start Visitor Demo session.');
+    } finally {
+      setLoadingDemoKey(null);
+    }
   };
 
   const handleEmailSubmit = async (e: FormEvent) => {
@@ -161,35 +232,12 @@ export default function AuthScreen({
 
     setErrorMsg(null);
     setInfoMsg(null);
-
-    if (mode === 'signup') {
-      if (!PUBLIC_SIGNUP_ENABLED) {
-        setErrorMsg('Self-service account creation is disabled by administrator policy.');
-        return;
-      }
-      if (!isEmailAllowedForSignup(email)) {
-        setErrorMsg(
-          `Registration is restricted to approved institutional domains (${ALLOWED_SIGNUP_DOMAINS.join(', ')}).`
-        );
-        return;
-      }
-    }
-
     setIsSubmitting(true);
 
     try {
       if (mode === 'signin') {
         const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
         diagAuth('login_success', { method: 'password', uid: cred.user.uid });
-        setAuthSuccess(true);
-      } else if (mode === 'signup') {
-        const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
-        if (displayName.trim()) {
-          await updateProfile(cred.user, { displayName: displayName.trim() }).catch(() => {});
-          await cred.user.getIdToken(true).catch(() => {});
-        }
-        await sendEmailVerification(cred.user).catch(() => {});
-        diagAuth('login_success', { method: 'signup', uid: cred.user.uid });
         setAuthSuccess(true);
       } else {
         await sendPasswordResetEmail(auth, email.trim());
@@ -334,53 +382,11 @@ VITE_FIREBASE_APP_ID="..."`}
             </div>
           ) : (
             <div className="p-4 sm:p-6 space-y-5 bg-transparent">
-              {/* Animated Mode Switcher */}
-              {PUBLIC_SIGNUP_ENABLED ? (
-                <motion.div
-                  initial={{ opacity: 0, y: 6 }}
-                  animate={{ opacity: 1, y: 0 }}
-                  transition={{ duration: 0.3, delay: 0.12, ease: EASE_OUT }}
-                  className="relative grid grid-cols-2 p-1 bg-[var(--bg-auth-glass-segment)] border border-[var(--border-primary)] rounded-[10px]"
-                  role="tablist"
-                  aria-label="Authentication mode"
-                >
-                  {(
-                    [
-                      ['signin', 'Sign In'],
-                      ['signup', 'Create Account'],
-                    ] as const
-                  ).map(([key, label]) => {
-                    const active = mode === key || (mode === 'reset' && key === 'signin');
-                    return (
-                      <button
-                        key={key}
-                        type="button"
-                        role="tab"
-                        aria-selected={active}
-                        onClick={() => switchMode(key)}
-                        className={`relative z-10 py-2 font-mono text-[12px] rounded-[7px] transition-colors ${
-                          active
-                            ? 'font-bold text-[var(--btn-primary-text)]'
-                            : 'font-normal text-[var(--text-auth-muted)] hover:text-[var(--text-primary)]'
-                        }`}
-                      >
-                        {active && (
-                          <motion.span
-                            layoutId="auth-active-tab"
-                            transition={{ type: 'spring', stiffness: 420, damping: 34 }}
-                            className="absolute inset-0 rounded-[7px] bg-[var(--btn-primary-bg)] -z-10"
-                          />
-                        )}
-                        {label}
-                      </button>
-                    );
-                  })}
-                </motion.div>
-              ) : (
-                <div className="px-3 py-2 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-auth-glass-segment)] font-mono text-[11px] text-[var(--text-auth-muted)] text-center">
-                  Authorized Counselor Sign-In (Admin-Provisioned Access)
-                </div>
-              )}
+              <div className="px-3 py-2 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-auth-glass-segment)] font-mono text-[11px] text-[var(--text-auth-muted)] text-center">
+                {mode === 'reset'
+                  ? 'Reset Account Password'
+                  : 'Authorized Staff Sign-In (Admin-Provisioned Access)'}
+              </div>
 
               {/* Form */}
               <motion.form
@@ -390,40 +396,6 @@ VITE_FIREBASE_APP_ID="..."`}
                 onSubmit={handleEmailSubmit}
                 className="space-y-4 text-[13px]"
               >
-                <AnimatePresence initial={false}>
-                  {mode === 'signup' && (
-                    <motion.div
-                      key="signup-name-field"
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: 'auto' }}
-                      exit={{ opacity: 0, height: 0 }}
-                      transition={{ duration: 0.24, ease: EASE_OUT }}
-                      className="overflow-hidden"
-                    >
-                      <div className="pb-0.5">
-                        <label
-                          htmlFor="auth-name"
-                          className="block font-mono text-[11px] font-bold text-[var(--text-auth-label)] mb-1.5"
-                        >
-                          Counselor Full Name
-                        </label>
-                        <div className="relative">
-                          <User className="w-4 h-4 text-[var(--text-auth-muted)] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-                          <input
-                            id="auth-name"
-                            type="text"
-                            required={mode === 'signup'}
-                            value={displayName}
-                            onChange={(e) => setDisplayName(e.target.value)}
-                            placeholder="e.g., Ananya Sharma"
-                            disabled={isSubmitting || illuminated}
-                            className="ciq-input w-full pl-10 bg-[var(--bg-auth-glass-input)]"
-                          />
-                        </div>
-                      </div>
-                    </motion.div>
-                  )}
-                </AnimatePresence>
 
                 <div>
                   <label
@@ -483,7 +455,7 @@ VITE_FIREBASE_APP_ID="..."`}
                             type={showPassword ? 'text' : 'password'}
                             required
                             minLength={6}
-                            autoComplete={mode === 'signup' ? 'new-password' : 'current-password'}
+                            autoComplete="current-password"
                             value={password}
                             onChange={(e) => setPassword(e.target.value)}
                             placeholder="••••••••"
@@ -578,9 +550,7 @@ VITE_FIREBASE_APP_ID="..."`}
                     ? 'Entering Workspace...'
                     : mode === 'signin'
                       ? 'Sign In to Workspace'
-                      : mode === 'signup'
-                        ? 'Create Account & Initialize DB'
-                        : 'Send Password Reset Link'}
+                      : 'Send Password Reset Link'}
                 </button>
 
                 {mode === 'reset' && (
@@ -616,7 +586,7 @@ VITE_FIREBASE_APP_ID="..."`}
                     <button
                       type="button"
                       onClick={() => void handleGoogleSignIn()}
-                      disabled={isSubmitting || illuminated}
+                      disabled={isSubmitting || illuminated || loadingDemoKey !== null}
                       className="ciq-btn-secondary w-full !min-h-[40px]"
                     >
                       <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
@@ -639,6 +609,93 @@ VITE_FIREBASE_APP_ID="..."`}
                       </svg>
                       Continue with Google
                     </button>
+
+                    {onStartDemoSession && (
+                      <div className="pt-2 border-t border-[var(--border-primary)] space-y-2.5">
+                        <button
+                          type="button"
+                          onClick={() => setShowVisitorDemo((v) => !v)}
+                          disabled={isSubmitting || illuminated}
+                          className="w-full px-3 py-2.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-auth-glass-segment)] hover:border-[var(--accent-primary)] transition-colors flex items-center justify-between gap-2 text-left"
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Sparkles className="w-3.5 h-3.5 shrink-0 text-[var(--text-primary)]" />
+                            <div className="min-w-0">
+                              <div className="font-mono text-[11px] font-bold text-[var(--text-primary)]">
+                                Visitor Login (Live Demo)
+                              </div>
+                              <div className="text-[10px] text-[var(--text-auth-muted)] truncate">
+                                Explore sandboxed workspaces across 4 role personas
+                              </div>
+                            </div>
+                          </div>
+                          {showVisitorDemo ? (
+                            <ChevronUp className="w-4 h-4 shrink-0 text-[var(--text-auth-muted)]" />
+                          ) : (
+                            <ChevronDown className="w-4 h-4 shrink-0 text-[var(--text-auth-muted)]" />
+                          )}
+                        </button>
+
+                        <AnimatePresence initial={false}>
+                          {showVisitorDemo && (
+                            <motion.div
+                              key="visitor-demo-picker"
+                              initial={{ opacity: 0, height: 0 }}
+                              animate={{ opacity: 1, height: 'auto' }}
+                              exit={{ opacity: 0, height: 0 }}
+                              transition={{ duration: 0.22, ease: EASE_OUT }}
+                              className="overflow-hidden"
+                            >
+                              <div className="p-2.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] space-y-2">
+                                <div className="font-mono text-[10px] uppercase tracking-wider text-[var(--text-muted)] px-1">
+                                  Select Sandbox Demo Persona (Isolated Session)
+                                </div>
+                                <div className="grid grid-cols-1 gap-1.5">
+                                  {demoPersonas.map((p) => {
+                                    const busy = loadingDemoKey === p.key;
+                                    return (
+                                      <button
+                                        key={p.key}
+                                        type="button"
+                                        disabled={loadingDemoKey !== null}
+                                        onClick={() => void handleLaunchVisitorDemo(p.key)}
+                                        className="w-full p-2.5 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-card)] hover:border-[var(--accent-primary)] text-left transition-colors flex items-center justify-between gap-2.5"
+                                      >
+                                        <div className="flex items-center gap-2.5 min-w-0">
+                                          <span className="w-7 h-7 rounded-full border border-[var(--border-primary)] bg-[var(--bg-secondary)] font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                                            {p.initials}
+                                          </span>
+                                          <div className="min-w-0">
+                                            <div className="flex items-center gap-1.5 flex-wrap">
+                                              <span className="font-mono text-[11px] font-bold text-[var(--text-primary)]">
+                                                {p.label}
+                                              </span>
+                                              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                                · {p.centerSummary}
+                                              </span>
+                                            </div>
+                                            <p className="text-[11px] text-[var(--text-secondary)] truncate">
+                                              {p.displayName} — {p.designation}
+                                            </p>
+                                          </div>
+                                        </div>
+                                        {busy ? (
+                                          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                                        ) : (
+                                          <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)] shrink-0">
+                                            Enter
+                                          </span>
+                                        )}
+                                      </button>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </motion.div>
+                          )}
+                        </AnimatePresence>
+                      </div>
+                    )}
                   </motion.div>
                 )}
               </AnimatePresence>
