@@ -273,10 +273,10 @@ app.get(
 // =============================================================================
 // Session, Invitation Acceptance & Super Admin API Routes
 // =============================================================================
+app.use('/api/demo', smallJsonParser, createDemoRouter());
 app.use('/api', smallJsonParser, createSessionAndInviteRouter());
 app.use('/api', smallJsonParser, createWorkspaceRouter());
 app.use('/api', smallJsonParser, createSearchRouter());
-app.use('/api/demo', smallJsonParser, createDemoRouter());
 app.use('/api/admin', smallJsonParser, createAdminRouter());
 
 // =============================================================================
