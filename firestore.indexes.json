@@ -1,4 +1,25 @@
 {
   "indexes": [],
-  "fieldOverrides": []
+  "fieldOverrides": [
+    {
+      "collectionGroup": "calls",
+      "fieldPath": "transcript",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "calls",
+      "fieldPath": "whatsappDraft",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "calls",
+      "fieldPath": "emailDraft",
+      "indexes": []
+    },
+    {
+      "collectionGroup": "leads",
+      "fieldPath": "preCallBrief",
+      "indexes": []
+    }
+  ]
 }

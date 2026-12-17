@@ -32,9 +32,11 @@ import {
   fetchDemoWorkspace,
   loadStoredDemoSession,
   startDemoSession,
+  updateDemoLead,
   updateDemoTask,
 } from './services/demoApi';
 import {
+  createCenterCallRecord,
   createCenterLeadRecord,
   createTask,
   deleteTask,
@@ -42,10 +44,18 @@ import {
   fetchAuthorizedLeadsAndCalls,
   fetchAuthorizedTasks,
   fetchStaffDirectory,
+  fetchStudentCalls,
+  updateCallCommitmentsRecord,
+  updateCenterLeadRecord,
   updateTask,
   type StaffDirectoryMember,
 } from './services/workspaceApi';
 import {
+  generateUniqueStudentId,
+  isMismatchedLegacySeedCall,
+} from './utils/callIsolation';
+import {
+  clearUserWorkspaceInitCache,
   initializeUserDatabase,
   markAllNotificationsReadInDb,
   markNotificationReadInDb,
@@ -53,10 +63,9 @@ import {
   saveCallAnalysisToDb,
   saveKnowledgeItemToDb,
   saveNotificationSettingsInDb,
-  saveStudentToDb,
   subscribeToNotificationSettingsInDb,
   subscribeToNotificationsInDb,
-  subscribeToUserWorkspace,
+  subscribeToUserKnowledgeBaseInDb,
   syncNotificationsInDb,
   updateCallCommitmentsInDb,
 } from './services/firestoreDb';
@@ -83,6 +92,7 @@ import {
   MANDATORY_CHECKLIST,
 } from './data/seedData';
 import { LiveCopilotProvider, useLiveCopilot } from './contexts/LiveCopilotContext';
+import { RecordingAnalyzerProvider } from './contexts/RecordingAnalyzerContext';
 import LiveCopilotView from './components/LiveCopilotView';
 import RecordingAnalyzerView from './components/RecordingAnalyzerView';
 import StudentDirectoryView from './components/StudentDirectoryView';
@@ -149,10 +159,11 @@ function clearSensitiveBrowserStorage() {
     }
     for (let i = sessionStorage.length - 1; i >= 0; i--) {
       const k = sessionStorage.key(i);
-      if (k && k.startsWith('counseliq_note_draft_')) {
+      if (k && (k.startsWith('counseliq_note_draft_') || k.startsWith('counseliq_ws_init_'))) {
         sessionStorage.removeItem(k);
       }
     }
+    clearUserWorkspaceInitCache();
   } catch {
     // Ignore storage access errors
   }
@@ -350,6 +361,8 @@ export default function App() {
   const [centers, setCenters] = useState<CenterRecord[]>([]);
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [staffDirectory, setStaffDirectory] = useState<StaffDirectoryMember[]>([]);
+  const [staffLoading, setStaffLoading] = useState<boolean>(false);
+  const [staffError, setStaffError] = useState<string | null>(null);
   const [activeCenterId, setActiveCenterId] = useState<string>('all');
   const [authTransitioning, setAuthTransitioning] = useState<boolean>(false);
   const [workspaceInitRetryTick, setWorkspaceInitRetryTick] = useState<number>(0);
@@ -360,6 +373,10 @@ export default function App() {
   const [workspaceLoaded, setWorkspaceLoaded] = useState<boolean>(false);
   const [notificationsLoaded, setNotificationsLoaded] = useState<boolean>(false);
   const [dbError, setDbError] = useState<string | null>(null);
+  const [studentCallsLoading, setStudentCallsLoading] = useState<boolean>(false);
+  const studentCallsCacheRef = useRef<Map<string, CallRecord[]>>(new Map());
+  const sharedStudentsRef = useRef<StudentProfile[]>([]);
+  const sharedCallsRef = useRef<CallRecord[]>([]);
 
   // When Firebase is configured, never hydrate sensitive student/call PII from localStorage
   const [students, setStudents] = useState<StudentProfile[]>(() =>
@@ -452,6 +469,8 @@ export default function App() {
     setCenters([]);
     setTasks([]);
     setStaffDirectory([]);
+    setStaffLoading(false);
+    setStaffError(null);
     setActiveCenterId('all');
     setKnowledgeBase([]);
     setStoredNotifications([]);
@@ -465,6 +484,10 @@ export default function App() {
     setAuthStatusMessage(null);
     setSessionResolved(!isFirebaseConfigured);
     setDbError(null);
+    setStudentCallsLoading(false);
+    studentCallsCacheRef.current.clear();
+    sharedStudentsRef.current = [];
+    sharedCallsRef.current = [];
     setDeepLinkState({ seq: 0 });
     setActiveTabState((prev) => (prev === 'admin' ? 'copilot' : prev));
     if (typeof window !== 'undefined' && window.location.pathname.startsWith('/admin')) {
@@ -565,9 +588,13 @@ export default function App() {
             role: c.role,
             centerIds: c.centerIds,
             designation: c.designation,
+            teamLeadUid: c.teamLeadUid ?? null,
+            teamLeadName: c.teamLeadName ?? null,
             status: 'active',
           }))
         );
+        setStaffLoading(false);
+        setStaffError(null);
         setKnowledgeBase(ws.knowledgeBase);
         setStoredNotifications(ws.notifications);
         setSelectedStudentId((prev) =>
@@ -613,9 +640,11 @@ export default function App() {
         setWorkspaceLoaded(false);
         setNotificationsLoaded(false);
         diagAuth('profile_lookup', { uid: expectedUid, step: 'firestore_workspace_init' });
-        await initializeUserDatabase(authUser);
+        await initializeUserDatabase(authUser).catch(() => {});
         if (!isCurrentSession()) return;
         setDbInitialized(true);
+        setStaffLoading(true);
+        setStaffError(null);
 
         const [centersRes, leadsRes, tasksRes, staffRes] = await Promise.allSettled([
           fetchAuthorizedCenters(),
@@ -624,76 +653,78 @@ export default function App() {
           fetchStaffDirectory(),
         ]);
 
-        let sharedStudents: StudentProfile[] = [];
-        let sharedCalls: CallRecord[] = [];
         if (centersRes.status === 'fulfilled' && isCurrentSession()) {
-          setCenters(centersRes.value);
+          const nextCenters = Array.isArray(centersRes.value) ? centersRes.value : [];
+          setCenters(nextCenters);
           setActiveCenterId((prev) => {
-            if (centersRes.value.length === 1) return centersRes.value[0].id;
-            return prev !== 'all' && centersRes.value.some((c) => c.id === prev) ? prev : 'all';
+            if (nextCenters.length === 1) return nextCenters[0].id;
+            return prev !== 'all' && nextCenters.some((c) => c.id === prev) ? prev : 'all';
           });
+        } else if (centersRes.status === 'rejected' && isCurrentSession()) {
+          setCenters([]);
+          setDbError(
+            centersRes.reason instanceof Error
+              ? centersRes.reason.message
+              : 'Unable to load authorized centers from backend.'
+          );
         }
         if (leadsRes.status === 'fulfilled' && isCurrentSession()) {
-          sharedStudents = leadsRes.value.students;
-          sharedCalls = leadsRes.value.calls;
+          const nextStudents = Array.isArray(leadsRes.value?.students) ? leadsRes.value.students : [];
+          const nextCalls = Array.isArray(leadsRes.value?.calls) ? leadsRes.value.calls : [];
+          sharedStudentsRef.current = nextStudents;
+          sharedCallsRef.current = nextCalls;
+          setStudents(nextStudents);
+          setCalls(nextCalls);
+          setSelectedStudentId((prev) =>
+            nextStudents.some((s) => s.id === prev) ? prev : nextStudents[0]?.id ?? ''
+          );
+          setWorkspaceLoaded(true);
+        } else if (leadsRes.status === 'rejected' && isCurrentSession()) {
+          setDbError(
+            leadsRes.reason instanceof Error
+              ? leadsRes.reason.message
+              : 'Unable to load authorized center students and calls from backend.'
+          );
         }
         if (tasksRes.status === 'fulfilled' && isCurrentSession()) {
           setTasks(tasksRes.value);
         }
-        if (staffRes.status === 'fulfilled' && isCurrentSession()) {
-          setStaffDirectory(staffRes.value);
+        if (isCurrentSession()) {
+          setStaffLoading(false);
+          if (staffRes.status === 'fulfilled') {
+            setStaffDirectory(staffRes.value);
+            setStaffError(null);
+          } else {
+            setStaffDirectory([]);
+            setStaffError(
+              staffRes.reason instanceof Error
+                ? staffRes.reason.message
+                : 'Unable to load active staff users from database.'
+            );
+          }
         }
 
-        let studentsReady = false;
-        let callsReady = false;
         let kbReady = false;
         const markWorkspaceReady = () => {
-          if (studentsReady && callsReady && kbReady && isCurrentSession()) {
+          if (kbReady && isCurrentSession()) {
             setWorkspaceLoaded(true);
           }
         };
 
-        unsubWorkspace = subscribeToUserWorkspace(expectedUid, {
-          onStudents: (rows) => {
-            if (!isCurrentSession()) return;
-            studentsReady = true;
-            const mergedMap = new Map<string, StudentProfile>();
-            for (const s of rows) {
-              mergedMap.set(s.id, { ...s, centerId: s.centerId ?? campusToCenterId(s.campus) });
-            }
-            for (const s of sharedStudents) {
-              mergedMap.set(s.id, s);
-            }
-            const merged = Array.from(mergedMap.values());
-            setStudents(merged);
-            setSelectedStudentId((prev) =>
-              merged.some((s) => s.id === prev) ? prev : merged[0]?.id ?? ''
-            );
-            markWorkspaceReady();
-          },
-          onCalls: (rows) => {
-            if (!isCurrentSession()) return;
-            callsReady = true;
-            const mergedMap = new Map<string, CallRecord>();
-            for (const c of rows) {
-              mergedMap.set(c.id, { ...c, centerId: c.centerId ?? campusToCenterId(c.campus) });
-            }
-            for (const c of sharedCalls) {
-              mergedMap.set(c.id, c);
-            }
-            setCalls(Array.from(mergedMap.values()));
-            markWorkspaceReady();
-          },
-          onKnowledgeBase: (rows) => {
+        // In authenticated production mode, students and calls are loaded exclusively
+        // from authorized backend center endpoints (/api/leads), never merged from client subcollections.
+        unsubWorkspace = subscribeToUserKnowledgeBaseInDb(
+          expectedUid,
+          (rows) => {
             if (!isCurrentSession()) return;
             kbReady = true;
             setKnowledgeBase(rows);
             markWorkspaceReady();
           },
-          onError: (err) => {
+          (err) => {
             if (isCurrentSession()) setDbError(`Workspace read: ${err.message}`);
-          },
-        });
+          }
+        );
 
         unsubNotifications = subscribeToNotificationsInDb(
           expectedUid,
@@ -878,22 +909,98 @@ export default function App() {
     }
   }, [notificationSettings]);
 
-  // Periodically refresh notification eligibility every 60s
+  // Refresh notification eligibility every 5 minutes only while tab is active (prevents idle write/tick churn)
   useEffect(() => {
     const interval = window.setInterval(() => {
-      setNotificationTick(Date.now());
-    }, 60_000);
-    return () => window.clearInterval(interval);
+      if (typeof document === 'undefined' || !document.hidden) {
+        setNotificationTick(Date.now());
+      }
+    }, 5 * 60_000);
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && !document.hidden) {
+        setNotificationTick((prev) => (Date.now() - prev >= 60_000 ? Date.now() : prev));
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, []);
 
   const currentActorId = demoSession
     ? `demo:${demoSession.persona.key}`
     : authUser?.uid ?? 'local-demo';
 
+  // Enforce strict per-student call isolation: reject empty/mismatched studentIds
+  // and prevent legacy seeded demo calls (CALL-501..504) from attaching to non-seed leads.
+  const isolatedCalls = useMemo(() => {
+    const studentsById = new Map(students.map((s) => [s.id, s]));
+    return calls.filter((c) => {
+      if (!c.studentId) return false;
+      const owner = studentsById.get(c.studentId);
+      if (isMismatchedLegacySeedCall(c, owner)) return false;
+      return true;
+    });
+  }, [calls, students]);
+
+  // Refresh calls for the currently selected student in Firebase mode with request cancellation & student-ID cache
+  useEffect(() => {
+    if (demoSession || !isFirebaseConfigured || !authUser || authFlowState !== 'authorized' || !workspaceLoaded) {
+      return;
+    }
+    if (!selectedStudentId) return;
+
+    const cachedForStudent = studentCallsCacheRef.current.get(selectedStudentId);
+    if (cachedForStudent) {
+      setStudentCallsLoading(false);
+      return;
+    }
+
+    const expectedUid = authUser.uid;
+    const expectedStudentId = selectedStudentId;
+    const controller = new AbortController();
+    setStudentCallsLoading(true);
+
+    void fetchStudentCalls(expectedStudentId, controller.signal)
+      .then(({ calls: studentCalls }) => {
+        if (controller.signal.aborted || activeUidRef.current !== expectedUid) return;
+        const verified = studentCalls.filter((c) => c.studentId === expectedStudentId);
+        studentCallsCacheRef.current.set(expectedStudentId, verified);
+        setCalls((prev) => {
+          const otherStudents = prev.filter((c) => c.studentId !== expectedStudentId);
+          const mergedById = new Map<string, CallRecord>();
+          for (const c of prev) {
+            if (c.studentId === expectedStudentId) {
+              mergedById.set(c.id, c);
+            }
+          }
+          for (const c of verified) {
+            mergedById.set(c.id, c);
+          }
+          return [...Array.from(mergedById.values()), ...otherStudents].sort((a, b) =>
+            String(b.date ?? '').localeCompare(String(a.date ?? ''))
+          );
+        });
+      })
+      .catch(() => {
+        // Ignore aborts / transient errors cleanly without overwriting other students' state
+      })
+      .finally(() => {
+        if (!controller.signal.aborted && activeUidRef.current === expectedUid) {
+          setStudentCallsLoading(false);
+        }
+      });
+
+    return () => {
+      controller.abort();
+    };
+  }, [demoSession, authUser, authFlowState, workspaceLoaded, selectedStudentId]);
+
   const { activeNotifications, notificationUpserts, notificationResolveIds } = useMemo(() => {
     const derived = deriveEligibleNotifications({
       students,
-      calls,
+      calls: isolatedCalls,
       knowledgeBase,
       tasks,
       settings: notificationSettings,
@@ -907,7 +1014,7 @@ export default function App() {
       notificationUpserts: reconciled.upserts,
       notificationResolveIds: reconciled.resolveIds,
     };
-  }, [students, calls, knowledgeBase, tasks, notificationSettings, currentActorId, notificationTick, storedNotifications]);
+  }, [students, isolatedCalls, knowledgeBase, tasks, notificationSettings, currentActorId, notificationTick, storedNotifications]);
 
   // Sync only genuine diffs back to storage / Firestore (prevents duplicate creation & loops)
   useEffect(() => {
@@ -1075,16 +1182,55 @@ export default function App() {
     };
 
     setCalls((prev) => [newCall, ...prev]);
+    studentCallsCacheRef.current.delete(targetStudent.id);
 
     // Sync latest intelligence directly onto the Student Profile
     setStudents((prev) =>
       prev.map((st) => (st.id === targetStudent.id ? updatedStudent : st))
     );
 
-    if (authUser) {
-      void saveCallAnalysisToDb(authUser.uid, newCall, updatedStudent).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to sync call analysis to Firestore.');
-      });
+    if (authUser && !demoSession) {
+      void createCenterCallRecord({
+        id: newCall.id,
+        studentId: targetStudent.id,
+        date: newCall.date,
+        durationSec: newCall.durationSec,
+        source: newCall.source,
+        transcript: newCall.transcript,
+        detectedLanguage: newCall.detectedLanguage,
+        summaryBullets: newCall.summaryBullets,
+        studentInterests: newCall.studentInterests,
+        concernsAndObjections: newCall.concernsAndObjections,
+        pendingQueries: newCall.pendingQueries,
+        commitments: newCall.commitments,
+        leadTemperature: newCall.leadTemperature,
+        leadRationale: newCall.leadRationale,
+        studentSentiment: newCall.studentSentiment,
+        parentSentiment: newCall.parentSentiment,
+        talkToListenRatio: newCall.talkToListenRatio,
+        empathyScore: newCall.empathyScore,
+        checklistCoveredCount: newCall.checklistCoveredCount,
+        checklistTotalCount: newCall.checklistTotalCount,
+        followupRecommendations: newCall.followupRecommendations,
+        whatsappDraft: newCall.whatsappDraft,
+        emailDraft: newCall.emailDraft,
+        atRiskFlag: newCall.atRiskFlag,
+        atRiskReason: newCall.atRiskReason,
+      })
+        .then(({ call: persistedCall, student: persistedStudent }) => {
+          setCalls((prev) => [
+            persistedCall,
+            ...prev.filter((c) => c.id !== newCall.id && c.id !== persistedCall.id),
+          ]);
+          setStudents((prev) =>
+            prev.map((st) => (st.id === persistedStudent.id ? persistedStudent : st))
+          );
+        })
+        .catch(() => {
+          void saveCallAnalysisToDb(authUser.uid, newCall, updatedStudent).catch((err) => {
+            setDbError(err instanceof Error ? err.message : 'Failed to sync call analysis to Firestore.');
+          });
+        });
     }
 
     showToast(`Saved structured call remarks to ${targetStudent.name}'s profile.`);
@@ -1109,9 +1255,11 @@ export default function App() {
       })
     );
 
-    if (authUser && updatedCommitments) {
-      void updateCallCommitmentsInDb(authUser.uid, callId, updatedCommitments).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to update commitment in Firestore.');
+    if (authUser && !demoSession && updatedCommitments) {
+      void updateCallCommitmentsRecord(callId, updatedCommitments).catch(() => {
+        void updateCallCommitmentsInDb(authUser.uid, callId, updatedCommitments!).catch((err) => {
+          setDbError(err instanceof Error ? err.message : 'Failed to update commitment in Firestore.');
+        });
       });
     }
   };
@@ -1129,59 +1277,129 @@ export default function App() {
     showToast(`Added "${item.title}" to the Live Co-Pilot Knowledge Base.`);
   };
 
-  const handleAddStudent = (studentData: Omit<StudentProfile, 'id'>) => {
+  const reloadStaffDirectory = useCallback(async () => {
+    if (demoSession || !authUser) return;
+    setStaffLoading(true);
+    setStaffError(null);
+    try {
+      const staff = await fetchStaffDirectory();
+      setStaffDirectory(staff);
+    } catch (err) {
+      setStaffError(
+        err instanceof Error ? err.message : 'Unable to load active staff users from database.'
+      );
+    } finally {
+      setStaffLoading(false);
+    }
+  }, [demoSession, authUser]);
+
+  const handleAddStudent = async (
+    studentData: Omit<StudentProfile, 'id'> & { clientLeadId?: string }
+  ): Promise<void> => {
+    const { clientLeadId, ...restData } = studentData;
     if (demoSession) {
-      void createDemoLead(demoSession.token, {
-        name: studentData.name,
-        preferredCourse: studentData.preferredCourse,
-        centerId: studentData.centerId || campusToCenterId(studentData.campus),
-        phone: studentData.phone,
-        leadStatus: studentData.leadStatus,
-      })
-        .then((created) => {
-          setStudents((prev) => [created, ...prev]);
-          setSelectedStudentId(created.id);
-          showToast(`Demo lead "${created.name}" created in sandbox session.`);
-        })
-        .catch((err) => {
-          showToast(err instanceof Error ? err.message : 'Unable to add demo lead.');
-        });
+      const created = await createDemoLead(demoSession.token, {
+        name: restData.name,
+        preferredCourse: restData.preferredCourse,
+        centerId: restData.centerId || campusToCenterId(restData.campus),
+        phone: restData.phone,
+        leadStatus: restData.leadStatus,
+        assignedCounselorUid: restData.assignedCounselorUid,
+        parentName: restData.parentName,
+        email: restData.email,
+        preferredLanguage: restData.preferredLanguage,
+        nextFollowUp: restData.nextFollowUp,
+        preCallBrief: restData.preCallBrief,
+        applicationDeadline: restData.applicationDeadline,
+        profileCategory: restData.profileCategory,
+      });
+      setStudents((prev) => [created, ...prev]);
+      setSelectedStudentId(created.id);
+      showToast(`Demo lead "${created.name}" created in sandbox session.`);
       return;
     }
 
-    const numericIds = students
-      .map((s) => Number.parseInt(s.id.replace(/\D+/g, ''), 10))
-      .filter((n) => !Number.isNaN(n));
-    const nextNum = numericIds.length > 0 ? Math.max(...numericIds) + 1 : 101;
+    if (authUser) {
+      const stableLeadId = clientLeadId?.trim() || generateUniqueStudentId();
+      const persisted = await createCenterLeadRecord({
+        id: stableLeadId,
+        name: restData.name,
+        parentName: restData.parentName,
+        preferredCourse: restData.preferredCourse,
+        campus: restData.campus,
+        centerId: restData.centerId || campusToCenterId(restData.campus),
+        leadStatus: restData.leadStatus,
+        phone: restData.phone,
+        email: restData.email,
+        preferredLanguage: restData.preferredLanguage,
+        assignedCounselorUid: restData.assignedCounselorUid,
+        assignedCounselor: restData.assignedCounselor,
+        nextFollowUp: restData.nextFollowUp,
+        preCallBrief: restData.preCallBrief.trim(),
+        applicationDeadline: restData.applicationDeadline,
+        profileCategory: restData.profileCategory === 'existing' ? 'existing' : 'lead',
+      });
+      sharedStudentsRef.current = [
+        persisted,
+        ...sharedStudentsRef.current.filter((s) => s.id !== persisted.id),
+      ];
+      setStudents((prev) => [persisted, ...prev.filter((s) => s.id !== persisted.id)]);
+      setSelectedStudentId(persisted.id);
+      const label = persisted.profileCategory === 'lead' ? 'new enquiry/lead' : 'existing student';
+      showToast(`Saved ${persisted.name} as ${label} to Firestore.`);
+      return;
+    }
+
     const newStudent: StudentProfile = {
-      ...studentData,
-      id: `STU-${nextNum}`,
-      centerId: studentData.centerId || campusToCenterId(studentData.campus),
+      ...restData,
+      id: clientLeadId?.trim() || generateUniqueStudentId(),
+      preCallBrief: restData.preCallBrief.trim(),
+      centerId: restData.centerId || campusToCenterId(restData.campus),
     };
     setStudents((prev) => [newStudent, ...prev]);
     setSelectedStudentId(newStudent.id);
-    if (authUser) {
-      void createCenterLeadRecord({
-        id: newStudent.id,
-        name: newStudent.name,
-        parentName: newStudent.parentName,
-        preferredCourse: newStudent.preferredCourse,
-        campus: newStudent.campus,
-        centerId: newStudent.centerId,
-        leadStatus: newStudent.leadStatus,
-        phone: newStudent.phone,
-        email: newStudent.email,
-        preferredLanguage: newStudent.preferredLanguage,
-        assignedCounselor: newStudent.assignedCounselor,
-        applicationDeadline: newStudent.applicationDeadline,
-        profileCategory: newStudent.profileCategory === 'lead' ? 'lead' : 'student',
-      }).catch((err) => {
-        setDbError(err instanceof Error ? err.message : 'Failed to save lead to center directory.');
-      });
-      void saveStudentToDb(authUser.uid, newStudent).catch(() => {});
-    }
     const label = newStudent.profileCategory === 'lead' ? 'new enquiry/lead' : 'existing student';
     showToast(`Added ${newStudent.name} as ${label}.`);
+  };
+
+  const handleUpdateStudentAction = async (
+    studentId: string,
+    patch: Partial<{
+      profileCategory: 'existing' | 'lead';
+      name: string;
+      parentName: string;
+      phone: string;
+      email: string;
+      preferredCourse: string;
+      centerId: string;
+      assignedCounselorUid: string;
+      assignedCounselor: string;
+      leadStatus: 'Hot' | 'Warm' | 'Cold';
+      preferredLanguage: string;
+      preCallBrief: string;
+      nextFollowUp: string;
+      applicationDeadline: string;
+    }>
+  ) => {
+    if (demoSession) {
+      const updated = await updateDemoLead(demoSession.token, studentId, patch);
+      setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      showToast(`Updated ${updated.name}.`);
+      return;
+    }
+    if (authUser) {
+      const updated = await updateCenterLeadRecord(studentId, patch);
+      sharedStudentsRef.current = sharedStudentsRef.current.map((s) =>
+        s.id === updated.id ? updated : s
+      );
+      setStudents((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+      showToast(`Updated ${updated.name} (Assigned to ${updated.assignedCounselor}).`);
+      return;
+    }
+    setStudents((prev) =>
+      prev.map((s) => (s.id === studentId ? { ...s, ...patch } : s))
+    );
+    showToast('Updated offline demo student.');
   };
 
   const handleStartVisitorDemo = async (persona: DemoPersonaKey) => {
@@ -1202,10 +1420,31 @@ export default function App() {
 
   const handleExitDemoMode = () => {
     clearDemoSession();
+    try {
+      for (let i = sessionStorage.length - 1; i >= 0; i--) {
+        const k = sessionStorage.key(i);
+        if (k && (k.startsWith('counseliq_copilot_') || k.startsWith('counseliq_note_draft_'))) {
+          sessionStorage.removeItem(k);
+        }
+      }
+      if (typeof window !== 'undefined') {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('tab');
+        url.searchParams.delete('student');
+        window.history.replaceState({}, '', url.pathname.startsWith('/admin') ? '/' : url.pathname + url.search);
+      }
+    } catch {
+      // Ignore storage/history errors
+    }
     setDemoSession(null);
     clearWorkspaceState();
-    setAuthFlowState('unauthenticated');
-    showToast('Exited Visitor Demo Mode.');
+    setActiveTabState('copilot');
+    setMobileMenuOpen(false);
+    setAuthFlowState(authUser ? 'loading_profile' : 'unauthenticated');
+    if (authUser) {
+      setWorkspaceInitRetryTick((t) => t + 1);
+    }
+    showToast('Signed out of Demo Mode.');
   };
 
   const handleCreateTaskAction = async (input: {
@@ -1253,12 +1492,18 @@ export default function App() {
   };
 
   const handleResetDemoData = () => {
+    if (authUser && !demoSession && isFirebaseConfigured && !useLocalDemo) {
+      setWorkspaceInitRetryTick((t) => t + 1);
+      showToast('Refreshed production workspace from Firestore.');
+      return;
+    }
+
     if (authUser) {
       setStoredNotifications([]);
       void resetWorkspaceInDb(authUser.uid).catch((err) => {
         setDbError(err instanceof Error ? err.message : 'Failed to reset Firestore workspace.');
       });
-      showToast('Reset workspace to initial multi-campus seed records.');
+      showToast('Reset demo workspace state.');
       return;
     }
 
@@ -1613,161 +1858,180 @@ export default function App() {
           )}
         </nav>
 
-        {/* Counselor Switcher, Firebase Account & Session Controls */}
-        <div className={`border-t border-[var(--border-primary)] space-y-3 ${isCompact ? 'p-2.5' : 'p-3.5 xl:p-4'}`}>
-          {!isCompact &&
-            (demoSession ? (
-              <div className="px-3 py-2 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] space-y-1 text-[11px]">
-                <div className="flex items-center justify-between gap-2 font-mono font-bold text-[var(--text-primary)]">
-                  <span>VISITOR DEMO</span>
-                  <span>{demoSession.persona.label}</span>
-                </div>
-                <div className="text-[10px] text-[var(--text-muted)] truncate">
-                  {demoSession.persona.centerSummary}
-                </div>
-              </div>
-            ) : authUser ? (
-              <div className="px-3 py-2 rounded-[8px] bg-[var(--bg-card)] border border-[var(--border-primary)] space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-medium text-[var(--text-primary)] truncate">
-                    {authUser.displayName || authUser.email}
-                  </span>
-                  <span
-                    className="inline-flex items-center gap-1 font-mono text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0"
-                    style={
-                      dbInitialized
-                        ? {
-                            backgroundColor: 'var(--status-success-bg)',
-                            borderColor: 'var(--status-success-border)',
-                            color: 'var(--status-success-text)',
-                          }
-                        : {
-                            backgroundColor: 'var(--status-warning-bg)',
-                            borderColor: 'var(--status-warning-border)',
-                            color: 'var(--status-warning-text)',
-                          }
-                    }
-                  >
-                    <Database className="w-2.5 h-2.5" />
-                    {dbInitialized ? 'Synced' : 'Init'}
-                  </span>
-                </div>
-                {authUser.email && (
-                  <div className="font-mono text-[11px] text-[var(--text-muted)] truncate">
-                    {authUser.email}
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div
-                className="px-3 py-2 rounded-[8px] border text-[11px] flex items-center justify-between gap-2"
-                style={{
-                  backgroundColor: 'var(--status-warning-bg)',
-                  borderColor: 'var(--status-warning-border)',
-                  color: 'var(--status-warning-text)',
-                }}
-              >
-                <span className="font-mono">Offline Demo</span>
-                <button
-                  type="button"
-                  onClick={() => setUseLocalDemo(false)}
-                  className="font-mono font-bold underline"
-                >
-                  Setup
-                </button>
-              </div>
-            ))}
-
+        {/* Profile Card, Session Status & Auth Controls */}
+        <div className={`border-t border-[var(--border-primary)] ${isCompact ? 'p-2.5 space-y-2' : 'p-3.5 space-y-2.5'}`}>
           {demoSession || authUser ? (
-            <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
-              <span
-                title={profileIdentity.email ? `${profileIdentity.displayName} (${profileIdentity.email})` : profileIdentity.displayName}
-                className="w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
-              >
-                {profileIdentity.initials}
-              </span>
-              {!isCompact && (
-                <div className="min-w-0 flex-1">
-                  <div className="text-[13px] font-medium text-[var(--text-primary)] truncate">
-                    {profileIdentity.displayName}
+            <div
+              className={`rounded-[10px] border border-[var(--border-primary)] bg-[var(--bg-card)] ${
+                isCompact ? 'p-2 flex flex-col items-center gap-2' : 'p-2.5 space-y-2'
+              }`}
+            >
+              {isCompact ? (
+                <>
+                  <span
+                    title={`${profileIdentity.displayName} · ${profileIdentity.subtitle}${profileIdentity.email ? ` (${profileIdentity.email})` : ''}`}
+                    className="w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
+                  >
+                    {profileIdentity.initials}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isMobile) setMobileMenuOpen(false);
+                      if (demoSession) handleExitDemoMode();
+                      else void handleSignOut();
+                    }}
+                    title={demoSession ? 'Sign Out of Demo Mode' : 'Sign out'}
+                    aria-label={demoSession ? 'Sign Out of Demo Mode' : 'Sign out'}
+                    className="ciq-btn-ghost !min-h-[30px] !w-8 !px-0 rounded-[7px] hover:bg-[var(--bg-secondary)]"
+                    style={{ color: 'var(--status-danger-text)' }}
+                  >
+                    <LogOut className="w-3.5 h-3.5 shrink-0" />
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      title={
+                        profileIdentity.email
+                          ? `${profileIdentity.displayName} (${profileIdentity.email})`
+                          : profileIdentity.displayName
+                      }
+                      className="w-9 h-9 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]"
+                    >
+                      {profileIdentity.initials}
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-semibold text-[var(--text-primary)] truncate leading-tight">
+                        {profileIdentity.displayName}
+                      </div>
+                      <div className="font-mono text-[10px] font-bold uppercase tracking-[0.04em] text-[var(--text-secondary)] truncate mt-0.5">
+                        {demoSession ? `Demo · ${demoSession.persona.label}` : profileIdentity.subtitle}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (isMobile) setMobileMenuOpen(false);
+                        if (demoSession) handleExitDemoMode();
+                        else void handleSignOut();
+                      }}
+                      title={demoSession ? 'Sign Out of Demo Mode' : 'Sign out'}
+                      aria-label={demoSession ? 'Sign Out of Demo Mode' : 'Sign out'}
+                      className="w-8 h-8 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-secondary)] hover:bg-[var(--bg-elevated)] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--border-strong)] flex items-center justify-center shrink-0 transition-colors"
+                      style={{ color: 'var(--status-danger-text)' }}
+                    >
+                      <LogOut className="w-3.5 h-3.5 shrink-0" />
+                    </button>
                   </div>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {profileIdentity.subtitle}
+
+                  <div className="pt-1.5 border-t border-[var(--border-primary)] flex items-center justify-between gap-2 min-w-0">
+                    <span className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                      {demoSession
+                        ? demoSession.persona.centerSummary
+                        : profileIdentity.email || 'Authenticated session'}
+                    </span>
+                    {!demoSession && (
+                      <span
+                        className="inline-flex items-center gap-1 font-mono text-[9px] font-bold px-1.5 py-0.5 rounded border shrink-0"
+                        style={
+                          dbInitialized
+                            ? {
+                                backgroundColor: 'var(--status-success-bg)',
+                                borderColor: 'var(--status-success-border)',
+                                color: 'var(--status-success-text)',
+                              }
+                            : {
+                                backgroundColor: 'var(--status-warning-bg)',
+                                borderColor: 'var(--status-warning-border)',
+                                color: 'var(--status-warning-text)',
+                              }
+                        }
+                      >
+                        <Database className="w-2.5 h-2.5" />
+                        {dbInitialized ? 'Synced' : 'Init'}
+                      </span>
+                    )}
                   </div>
-                </div>
+                </>
               )}
             </div>
           ) : (
-            <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
-              <span
-                title={`${demoCounselor.name} (${demoCounselor.campus})`}
-                className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${demoCounselor.avatarBg}`}
-              >
-                {demoCounselor.initials}
-              </span>
+            <div className="space-y-2.5">
               {!isCompact && (
-                <div className="min-w-0 flex-1">
-                  <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
-                    Active counselor
-                  </label>
-                  <select
-                    id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
-                    value={activeCounselorName}
-                    onChange={(e) => setActiveCounselorName(e.target.value)}
-                    className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
+                <div
+                  className="px-3 py-2 rounded-[8px] border text-[11px] flex items-center justify-between gap-2"
+                  style={{
+                    backgroundColor: 'var(--status-warning-bg)',
+                    borderColor: 'var(--status-warning-border)',
+                    color: 'var(--status-warning-text)',
+                  }}
+                >
+                  <span className="font-mono">Offline Demo</span>
+                  <button
+                    type="button"
+                    onClick={() => setUseLocalDemo(false)}
+                    className="font-mono font-bold underline"
                   >
-                    {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
-                      <option value={activeCounselorName}>{activeCounselorName}</option>
-                    )}
-                    {COUNSELORS.map((c) => (
-                      <option key={c.name} value={c.name}>
-                        {c.name}
-                      </option>
-                    ))}
-                  </select>
-                  <div className="text-[11px] text-[var(--text-secondary)] truncate">
-                    {demoCounselor.role} · {demoCounselor.campus}
-                  </div>
+                    Setup
+                  </button>
                 </div>
+              )}
+
+              <div className={`flex items-center ${isCompact ? 'justify-center' : 'gap-2.5'}`}>
+                <span
+                  title={`${demoCounselor.name} (${demoCounselor.campus})`}
+                  className={`w-8 h-8 rounded-full flex items-center justify-center font-mono text-xs font-bold shrink-0 ${demoCounselor.avatarBg}`}
+                >
+                  {demoCounselor.initials}
+                </span>
+                {!isCompact && (
+                  <div className="min-w-0 flex-1">
+                    <label htmlFor={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'} className="sr-only">
+                      Active counselor
+                    </label>
+                    <select
+                      id={isMobile ? 'counselor-switcher-mobile' : 'counselor-switcher'}
+                      value={activeCounselorName}
+                      onChange={(e) => setActiveCounselorName(e.target.value)}
+                      className="w-full text-[13px] font-medium text-[var(--text-primary)] bg-transparent focus:outline-none cursor-pointer truncate"
+                    >
+                      {!COUNSELORS.some((c) => c.name === activeCounselorName) && (
+                        <option value={activeCounselorName}>{activeCounselorName}</option>
+                      )}
+                      {COUNSELORS.map((c) => (
+                        <option key={c.name} value={c.name}>
+                          {c.name}
+                        </option>
+                      ))}
+                    </select>
+                    <div className="text-[11px] text-[var(--text-secondary)] truncate">
+                      {demoCounselor.role} · {demoCounselor.campus}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {!demoSession && (!isFirebaseConfigured || useLocalDemo) && (
+                <button
+                  type="button"
+                  title="Reset Demo"
+                  aria-label="Reset Demo"
+                  onClick={() => {
+                    handleResetDemoData();
+                    if (isMobile) setMobileMenuOpen(false);
+                  }}
+                  className={`ciq-btn-secondary !min-h-[34px] !text-[11px] ${
+                    isCompact ? '!w-9 !px-0 mx-auto flex' : 'w-full !px-2.5'
+                  }`}
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  {!isCompact && <span>Reset Demo</span>}
+                </button>
               )}
             </div>
           )}
-
-          <div className={`flex ${isCompact ? 'flex-col items-center gap-1.5' : 'items-center gap-2'}`}>
-            <button
-              type="button"
-              title="Reset Demo"
-              aria-label="Reset Demo"
-              onClick={() => {
-                handleResetDemoData();
-                if (isMobile) setMobileMenuOpen(false);
-              }}
-              className={`ciq-btn-secondary !min-h-[34px] !text-[11px] ${
-                isCompact ? '!w-9 !px-0' : 'flex-1 !px-2.5'
-              }`}
-            >
-              <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              {!isCompact && <span>Reset Demo</span>}
-            </button>
-            {authUser && (
-              <button
-                type="button"
-                onClick={() => {
-                  if (isMobile) setMobileMenuOpen(false);
-                  void handleSignOut();
-                }}
-                title="Sign out"
-                aria-label="Sign out"
-                className="ciq-btn-secondary !min-h-[34px] !px-2.5"
-                style={{
-                  color: 'var(--status-danger-text)',
-                  borderColor: 'var(--status-danger-border)',
-                }}
-              >
-                <LogOut className="w-3.5 h-3.5 shrink-0" />
-              </button>
-            )}
-          </div>
         </div>
       </>
     );
@@ -1783,11 +2047,22 @@ export default function App() {
       counselorName={resolvedCounselorName}
       knowledgeBase={knowledgeBase}
       checklist={MANDATORY_CHECKLIST}
-      scenarios={LIVE_DEMO_SCENARIOS}
+      scenarios={demoSession || !isFirebaseConfigured || useLocalDemo ? LIVE_DEMO_SCENARIOS : []}
       onViewStudentProfile={(studentId) => {
         setSelectedStudentId(studentId);
         setActiveTab('students');
       }}
+      onSaveCallAnalysis={handleSaveCallAnalysis}
+    >
+    <RecordingAnalyzerProvider
+      userId={demoSession ? `demo:${demoSession.persona.key}` : authUser?.uid ?? null}
+      isDemoMode={Boolean(demoSession)}
+      useOfflineDemo={!demoSession && (!isFirebaseConfigured || useLocalDemo)}
+      students={students}
+      selectedStudentId={selectedStudentId}
+      onSelectStudent={setSelectedStudentId}
+      counselorName={resolvedCounselorName}
+      knowledgeBase={knowledgeBase}
       onSaveCallAnalysis={handleSaveCallAnalysis}
     >
     <div
@@ -1940,7 +2215,7 @@ export default function App() {
                       },
                       students,
                       notes: Object.values(loadDemoNotesMap()),
-                      calls,
+                      calls: isolatedCalls,
                       notifications: activeNotifications,
                       knowledgeBase,
                     }
@@ -2012,9 +2287,14 @@ export default function App() {
               <button
                 type="button"
                 onClick={handleExitDemoMode}
-                className="ciq-btn-secondary !min-h-[28px] !px-2.5 !text-[11px]"
+                className="ciq-btn-secondary !min-h-[28px] !px-2.5 !text-[11px] inline-flex items-center gap-1.5"
+                style={{
+                  color: 'var(--status-danger-text)',
+                  borderColor: 'var(--status-danger-border)',
+                }}
               >
-                Exit Demo
+                <LogOut className="w-3 h-3" />
+                Sign Out
               </button>
             </div>
           </div>
@@ -2100,37 +2380,73 @@ export default function App() {
           {activeTab === 'recording' && (
             <RecordingAnalyzerView
               students={students}
-              selectedStudentId={selectedStudentId}
-              onSelectStudent={setSelectedStudentId}
-              counselorName={resolvedCounselorName}
-              knowledgeBase={knowledgeBase}
               onViewStudentProfile={(studentId) => {
                 setSelectedStudentId(studentId);
                 setActiveTab('students');
               }}
-              onSaveCallAnalysis={handleSaveCallAnalysis}
             />
           )}
 
           {activeTab === 'students' && (
             <StudentDirectoryView
               students={students}
-              calls={calls}
-              counselors={COUNSELORS}
+              calls={isolatedCalls}
+              callsLoading={studentCallsLoading}
+              demoToken={demoSession?.token ?? null}
+              counselors={demoSession || !isFirebaseConfigured || useLocalDemo ? COUNSELORS : []}
               centers={centers}
               activeCenterId={activeCenterId}
               tasks={tasks}
               staffDirectory={staffDirectory}
-              currentUserUid={demoSession ? demoSession.persona.key : authUser?.uid ?? ''}
+              staffLoading={staffLoading}
+              staffError={staffError}
+              onRetryStaffDirectory={() => void reloadStaffDirectory()}
+              useOfflineDemo={!demoSession && (!isFirebaseConfigured || useLocalDemo)}
+              currentUserUid={demoSession ? `demo_u_${demoSession.persona.key}` : authUser?.uid ?? ''}
               currentUserRole={currentRole}
               canAssignTasks={canAssignTasks}
               canManageTasks={canManageTasks}
+              canEditStudents={
+                currentRole === 'super_admin' ||
+                currentRole === 'admin' ||
+                currentRole === 'lead' ||
+                currentPermissions.includes('leads.edit')
+              }
+              canBulkImportStudents={Boolean(
+                !demoSession &&
+                  isFirebaseConfigured &&
+                  authUser &&
+                  (currentRole === 'super_admin' ||
+                    currentRole === 'admin' ||
+                    currentRole === 'lead' ||
+                    (currentPermissions.includes('leads.edit') &&
+                      currentPermissions.includes('leads.create')))
+              )}
+              onBulkImportedStudents={(imported) => {
+                sharedStudentsRef.current = [
+                  ...imported,
+                  ...sharedStudentsRef.current.filter(
+                    (s) => !imported.some((imp) => imp.id === s.id)
+                  ),
+                ];
+                setStudents((prev) => {
+                  const importedIds = new Set(imported.map((imp) => imp.id));
+                  return [...imported, ...prev.filter((s) => !importedIds.has(s.id))];
+                });
+                if (imported[0]) {
+                  setSelectedStudentId(imported[0].id);
+                }
+                showToast(`Imported ${imported.length} student${imported.length === 1 ? '' : 's'} into Firestore.`);
+              }}
+              workspaceError={!demoSession ? dbError : null}
+              onRetryWorkspace={() => setWorkspaceInitRetryTick((t) => t + 1)}
               onCreateTask={handleCreateTaskAction}
               onUpdateTask={handleUpdateTaskAction}
               onDeleteTask={handleDeleteTaskAction}
               selectedStudentId={selectedStudentId}
               onSelectStudent={setSelectedStudentId}
               onAddStudent={handleAddStudent}
+              onUpdateStudent={handleUpdateStudentAction}
               onStartLiveCallForStudent={(studentId) => {
                 setSelectedStudentId(studentId);
                 setActiveTab('copilot');
@@ -2145,15 +2461,20 @@ export default function App() {
           {activeTab === 'radar' && (
             <SuccessRadarView
               students={students}
-              calls={calls}
-              counselors={COUNSELORS}
+              calls={isolatedCalls}
+              counselors={demoSession || !isFirebaseConfigured || useLocalDemo ? COUNSELORS : []}
               centers={centers}
               tasks={tasks}
               staffDirectory={staffDirectory}
+              staffLoading={staffLoading}
+              staffError={staffError}
+              useOfflineDemo={!demoSession && (!isFirebaseConfigured || useLocalDemo)}
               activeCenterId={activeCenterId}
-              currentUserUid={demoSession ? demoSession.persona.key : authUser?.uid ?? ''}
+              currentUserUid={demoSession ? `demo_u_${demoSession.persona.key}` : authUser?.uid ?? ''}
+              currentUserRole={currentRole}
               canAssignTasks={canAssignTasks}
               canManageTasks={canManageTasks}
+              onCreateTask={handleCreateTaskAction}
               onUpdateTask={handleUpdateTaskAction}
               onToggleCommitmentStatus={handleToggleCommitmentStatus}
               onOpenStudentDossier={(studentId) => {
@@ -2166,7 +2487,7 @@ export default function App() {
           {activeTab === 'analytics' && (
             <AnalyticsKnowledgeView
               students={students}
-              calls={calls}
+              calls={isolatedCalls}
               knowledgeBase={knowledgeBase}
               centers={centers}
               tasks={tasks}
@@ -2268,6 +2589,7 @@ export default function App() {
         isMobileDrawerOpen={mobileMenuOpen}
       />
     </div>
+    </RecordingAnalyzerProvider>
     </LiveCopilotProvider>
   );
 }

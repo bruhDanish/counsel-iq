@@ -72,6 +72,8 @@ export interface AuthSessionInfo {
   primaryCenterId: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
+  teamLeadName?: string | null;
   mustChangePassword?: boolean;
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
@@ -99,6 +101,8 @@ export interface ManagedUser {
   primaryCenterId: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
+  teamLeadName?: string | null;
   mustChangePassword?: boolean;
   status: 'active' | 'disabled' | 'deleted';
   emailVerified: boolean;
@@ -131,6 +135,8 @@ export interface InvitationRecord {
   centerIds: string[];
   centerNames?: string[];
   designation?: string;
+  teamLeadUid?: string | null;
+  teamLeadName?: string | null;
   role: PlatformRole;
   permissions: AdminPermission[];
   status: 'pending' | 'sent' | 'accepted' | 'revoked' | 'expired';

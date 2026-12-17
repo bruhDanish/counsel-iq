@@ -99,11 +99,11 @@ async function requestDemoJson<T>(
 }
 
 export async function fetchDemoPersonas(): Promise<DemoPersonaSummary[]> {
-  const res = await requestDemoJson<{ personas: DemoPersonaSummary[] }>(
+  const res = await requestDemoJson<{ personas?: DemoPersonaSummary[] }>(
     '/api/demo/personas',
     null
   );
-  return res.personas;
+  return Array.isArray(res?.personas) ? res.personas : [];
 }
 
 export async function startDemoSession(persona: DemoPersonaKey): Promise<DemoSessionInfo> {
@@ -115,8 +115,23 @@ export async function startDemoSession(persona: DemoPersonaKey): Promise<DemoSes
   return session;
 }
 
-export function fetchDemoWorkspace(demoToken: string): Promise<DemoWorkspacePayload> {
-  return requestDemoJson<DemoWorkspacePayload>('/api/demo/workspace', demoToken);
+export async function fetchDemoWorkspace(demoToken: string): Promise<DemoWorkspacePayload> {
+  const res = await requestDemoJson<DemoWorkspacePayload>('/api/demo/workspace', demoToken);
+  return {
+    ...res,
+    centers: Array.isArray(res?.centers) ? res.centers : [],
+    students: Array.isArray(res?.students) ? res.students : [],
+    calls: Array.isArray(res?.calls) ? res.calls : [],
+    tasks: Array.isArray(res?.tasks) ? res.tasks : [],
+    counselors: Array.isArray(res?.counselors)
+      ? res.counselors.map((c) => ({
+          ...c,
+          centerIds: Array.isArray(c.centerIds) ? c.centerIds : [],
+        }))
+      : [],
+    knowledgeBase: Array.isArray(res?.knowledgeBase) ? res.knowledgeBase : [],
+    notifications: Array.isArray(res?.notifications) ? res.notifications : [],
+  };
 }
 
 export function createDemoCenter(
@@ -143,12 +158,47 @@ export function createDemoLead(
     centerId: string;
     phone: string;
     leadStatus?: 'Hot' | 'Warm' | 'Cold';
+    assignedCounselorUid?: string;
+    parentName?: string;
+    email?: string;
+    preferredLanguage?: string;
+    nextFollowUp?: string;
+    preCallBrief?: string;
+    applicationDeadline?: string;
+    profileCategory?: 'existing' | 'lead';
   }
 ): Promise<StudentProfile> {
   return requestDemoJson<{ lead: StudentProfile }>('/api/demo/leads', demoToken, {
     method: 'POST',
     body: input,
   }).then((r) => r.lead);
+}
+
+export function updateDemoLead(
+  demoToken: string,
+  leadId: string,
+  patch: Partial<{
+    name: string;
+    parentName: string;
+    phone: string;
+    email: string;
+    preferredCourse: string;
+    centerId: string;
+    assignedCounselorUid: string;
+    leadStatus: 'Hot' | 'Warm' | 'Cold';
+    preferredLanguage: string;
+    nextFollowUp: string;
+    applicationDeadline: string;
+  }>
+): Promise<StudentProfile> {
+  return requestDemoJson<{ lead: StudentProfile }>(
+    `/api/demo/leads/${encodeURIComponent(leadId)}`,
+    demoToken,
+    {
+      method: 'PATCH',
+      body: patch,
+    }
+  ).then((r) => r.lead);
 }
 
 export function createDemoTask(

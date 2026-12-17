@@ -113,12 +113,20 @@ export default function LeadTasksSection({
 
   const eligibleStaff = useMemo(() => {
     const active = staffDirectory.filter((m) => m.status === 'active');
-    if (!studentCenterId) return active;
-    const inCenter = active.filter(
-      (m) => m.role === 'super_admin' || m.centerIds.includes(studentCenterId)
-    );
-    return inCenter.length > 0 ? inCenter : active;
-  }, [staffDirectory, studentCenterId]);
+    const centerScoped = studentCenterId
+      ? active.filter(
+          (m) => m.role === 'super_admin' || m.centerIds.includes(studentCenterId)
+        )
+      : active;
+
+    if (currentUserRole === 'lead') {
+      return centerScoped.filter(
+        (m) => m.role === 'counselor' && m.teamLeadUid === currentUserUid
+      );
+    }
+
+    return centerScoped.filter((m) => m.role === 'counselor' || m.role === 'lead');
+  }, [staffDirectory, studentCenterId, currentUserRole, currentUserUid]);
 
   const studentTasks = useMemo(
     () =>
@@ -135,11 +143,11 @@ export default function LeadTasksSection({
   );
 
   const effectiveDefaultAssignee =
-    assignedToUid ||
+    (assignedToUid && eligibleStaff.some((s) => s.uid === assignedToUid) ? assignedToUid : '') ||
+    eligibleStaff.find((s) => s.uid === student.assignedCounselorUid)?.uid ||
     eligibleStaff.find((s) => s.name === student.assignedCounselor)?.uid ||
-    eligibleStaff.find((s) => s.uid === currentUserUid)?.uid ||
     eligibleStaff[0]?.uid ||
-    currentUserUid;
+    '';
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -292,15 +300,31 @@ export default function LeadTasksSection({
               <select
                 id="lead-task-assignee"
                 value={effectiveDefaultAssignee}
+                disabled={eligibleStaff.length === 0}
                 onChange={(e) => setAssignedToUid(e.target.value)}
                 className="ciq-select w-full"
               >
-                {eligibleStaff.map((staff) => (
-                  <option key={staff.uid} value={staff.uid}>
-                    {staff.name} ({staff.role === 'lead' ? 'Team Lead' : staff.role})
+                {eligibleStaff.length === 0 ? (
+                  <option value="">
+                    {currentUserRole === 'lead'
+                      ? 'No reporting counselors assigned to your team'
+                      : 'No active counselors available in this center'}
                   </option>
-                ))}
+                ) : (
+                  eligibleStaff.map((staff) => (
+                    <option key={staff.uid} value={staff.uid}>
+                      {staff.name} ({staff.role === 'lead' ? 'Team Lead' : 'Counselor'})
+                    </option>
+                  ))
+                )}
               </select>
+              {eligibleStaff.length === 0 && (
+                <p className="text-[11px] mt-1" style={{ color: 'var(--status-warning-text)' }}>
+                  {currentUserRole === 'lead'
+                    ? 'Ask an Admin to assign active counselors under your Team Lead account in Admin → Team Hierarchy.'
+                    : 'No active counselors belong to this student’s center.'}
+                </p>
+              )}
             </div>
 
             <div>
@@ -377,7 +401,11 @@ export default function LeadTasksSection({
           </div>
 
           <div className="flex justify-end gap-2">
-            <button type="submit" disabled={submitting} className="ciq-btn-primary !min-h-[34px] !px-4 !text-[12px]">
+            <button
+              type="submit"
+              disabled={submitting || !effectiveDefaultAssignee}
+              className="ciq-btn-primary !min-h-[34px] !px-4 !text-[12px]"
+            >
               {submitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
               Create &amp; Notify Counselor
             </button>

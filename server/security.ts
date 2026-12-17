@@ -281,7 +281,7 @@ export const followupPlanRequestSchema = z
   .object({
     student: z
       .object({
-        id: z.string().trim().min(1).max(100).optional(),
+        id: z.string().trim().min(1).max(100),
         name: z.string().trim().min(1).max(120),
         parentName: z.string().trim().max(120).default(''),
         preferredCourse: z.string().trim().max(150).default(''),
@@ -294,6 +294,8 @@ export const followupPlanRequestSchema = z
       .array(
         z
           .object({
+            id: z.string().trim().max(100).optional(),
+            studentId: z.string().trim().max(100).optional(),
             date: z.string().trim().max(60),
             summaryBullets: z.array(z.string().max(1000)).max(20).default([]),
             pendingQueries: z.array(z.string().max(1000)).max(30).default([]),
@@ -311,7 +313,8 @@ export const followupPlanRequestSchema = z
           })
           .strip()
       )
-      .max(50),
+      .max(50)
+      .default([]),
   })
   .strict();
 
@@ -565,6 +568,7 @@ export const adminCreateUserSchema = z
     primaryCenterId: z.string().trim().max(80).nullable().optional(),
     designation: z.string().trim().max(120).optional(),
     phone: z.string().trim().max(40).optional(),
+    teamLeadUid: z.string().trim().min(1).max(128).nullable().optional(),
     role: platformRoleSchema.default('counselor'),
     permissions: z.array(adminPermissionSchema).max(30).optional(),
     provisionMethod: z.enum(['invite', 'direct']).default('direct'),
@@ -579,9 +583,16 @@ export const adminUpdateUserSchema = z
     primaryCenterId: z.string().trim().max(80).nullable().optional(),
     designation: z.string().trim().max(120).optional(),
     phone: z.string().trim().max(40).optional(),
+    teamLeadUid: z.string().trim().min(1).max(128).nullable().optional(),
     role: platformRoleSchema.optional(),
     status: z.enum(['active', 'disabled']).optional(),
     mustChangePassword: z.boolean().optional(),
+  })
+  .strict();
+
+export const adminAssignTeamLeadSchema = z
+  .object({
+    teamLeadUid: z.string().trim().min(1).max(128).nullable(),
   })
   .strict();
 
@@ -657,13 +668,14 @@ export const leadCreateSchema = z
     profileCategory: z.enum(['existing', 'lead']).default('lead'),
     name: z.string().trim().min(1).max(120),
     parentName: z.string().trim().max(120).default('Not provided'),
-    phone: z.string().trim().min(4).max(40),
+    phone: z.string().trim().max(40).default(''),
     email: z.string().trim().max(320).default(''),
     preferredCourse: z.string().trim().min(1).max(150),
     centerId: z.string().trim().min(1).max(80),
     assignedCounselorUid: z.string().trim().max(128).optional(),
     assignedCounselor: z.string().trim().max(120).optional(),
     leadStatus: z.enum(['Hot', 'Warm', 'Cold']).default('Warm'),
+    leadSource: z.string().trim().max(120).optional(),
     leadRationale: z.string().trim().max(600).default(''),
     preferredLanguage: z.string().trim().max(80).default('English'),
     preCallBrief: z.string().trim().max(1500).default(''),
@@ -678,13 +690,14 @@ export const leadUpdateSchema = z
     profileCategory: z.enum(['existing', 'lead']).optional(),
     name: z.string().trim().min(1).max(120).optional(),
     parentName: z.string().trim().max(120).optional(),
-    phone: z.string().trim().min(4).max(40).optional(),
+    phone: z.string().trim().max(40).optional(),
     email: z.string().trim().max(320).optional(),
     preferredCourse: z.string().trim().min(1).max(150).optional(),
     centerId: z.string().trim().min(1).max(80).optional(),
     assignedCounselorUid: z.string().trim().max(128).optional(),
     assignedCounselor: z.string().trim().max(120).optional(),
     leadStatus: z.enum(['Hot', 'Warm', 'Cold']).optional(),
+    leadSource: z.string().trim().max(120).optional(),
     leadRationale: z.string().trim().max(600).optional(),
     preferredLanguage: z.string().trim().max(80).optional(),
     preCallBrief: z.string().trim().max(1500).optional(),
@@ -771,6 +784,7 @@ export const adminCreateInvitationSchema = z
     institutionId: z.string().trim().max(128).nullable().optional(),
     centerIds: z.array(z.string().trim().min(1).max(80)).max(50).optional(),
     designation: z.string().trim().max(120).optional(),
+    teamLeadUid: z.string().trim().min(1).max(128).nullable().optional(),
     role: platformRoleSchema.default('counselor'),
     permissions: z.array(adminPermissionSchema).max(30).optional(),
     expiresInDays: z.number().int().min(1).max(30).default(7),
@@ -789,5 +803,155 @@ export const platformSecuritySettingsSchema = z
     allowPublicSignup: z.boolean().optional(),
     reauthWindowMinutes: z.number().int().min(5).max(120).optional(),
     allowedDomains: z.array(z.string().trim().min(2).max(120)).max(50).optional(),
+  })
+  .strict();
+
+export const callCommitmentItemSchema = z
+  .object({
+    id: z.string().trim().min(1).max(100),
+    owner: z.enum(['Counselor', 'Student', 'Parent']),
+    promise: z.string().trim().min(1).max(1000),
+    deadline: z.string().trim().max(100),
+    status: z.enum(['Pending', 'Completed', 'Overdue']),
+    createdAt: z.string().trim().max(60),
+  })
+  .strict();
+
+export const callCreateSchema = z
+  .object({
+    id: z.string().trim().min(2).max(100).optional(),
+    studentId: z.string().trim().min(1).max(100),
+    date: z.string().trim().max(60).optional(),
+    durationSec: z.number().int().min(0).max(86400),
+    source: z.enum(['Live Co-Pilot', 'Uploaded Recording']),
+    transcript: z.string().trim().min(1).max(100000),
+    detectedLanguage: z.string().trim().min(1).max(100),
+    summaryBullets: z.array(z.string().trim().max(1000)).max(20).default([]),
+    studentInterests: z.array(z.string().trim().max(400)).max(30).default([]),
+    concernsAndObjections: z
+      .array(
+        z
+          .object({
+            topic: z.string().trim().max(200),
+            detail: z.string().trim().max(1000),
+            severity: z.enum(['high', 'medium', 'low']),
+          })
+          .strict()
+      )
+      .max(30)
+      .default([]),
+    pendingQueries: z.array(z.string().trim().max(1000)).max(30).default([]),
+    commitments: z.array(callCommitmentItemSchema).max(50).default([]),
+    leadTemperature: z.enum(['Hot', 'Warm', 'Cold']),
+    leadRationale: z.string().trim().max(1000).default(''),
+    studentSentiment: z.enum(['Positive', 'Neutral', 'Hesitant', 'Concerned']),
+    parentSentiment: z.enum(['Positive', 'Neutral', 'Hesitant', 'Concerned', 'Not Present']),
+    talkToListenRatio: z.number().int().min(0).max(100),
+    empathyScore: z.number().int().min(0).max(100),
+    checklistCoveredCount: z.number().int().min(0).max(50),
+    checklistTotalCount: z.number().int().min(1).max(50),
+    followupRecommendations: z
+      .object({
+        bestTimeToCall: z.string().trim().max(300).default(''),
+        openingTalkingPoints: z.array(z.string().trim().max(500)).max(20).default([]),
+        avoidMentioning: z.array(z.string().trim().max(300)).max(25).default([]),
+      })
+      .strict(),
+    whatsappDraft: z.string().trim().max(4000).default(''),
+    emailDraft: z
+      .object({
+        subject: z.string().trim().max(300).default(''),
+        body: z.string().trim().max(10000).default(''),
+      })
+      .strict(),
+    atRiskFlag: z.boolean().default(false),
+    atRiskReason: z.string().trim().max(1000).default(''),
+  })
+  .strict();
+
+export const callCommitmentsPatchSchema = z
+  .object({
+    commitments: z.array(callCommitmentItemSchema).max(50),
+  })
+  .strict();
+
+export const recordingSessionStatusSchema = z.enum([
+  'created',
+  'uploading',
+  'uploaded',
+  'transcribing',
+  'transcribed',
+  'analyzing',
+  'completed',
+  'failed',
+]);
+
+export const bulkImportRowSchema = z
+  .object({
+    rowNumber: z.number().int().min(1).max(2000),
+    clientRowKey: z.string().trim().min(1).max(120),
+    studentId: z.string().trim().max(100).optional(),
+    name: z.string().trim().max(120).default(''),
+    parentName: z.string().trim().max(120).optional(),
+    phone: z.string().trim().max(40).default(''),
+    email: z.string().trim().max(320).optional(),
+    preferredCourse: z.string().trim().max(150).default(''),
+    centerQuery: z.string().trim().max(120).default(''),
+    assignedCounselorQuery: z.string().trim().max(160).optional(),
+    assignedTeamLeadQuery: z.string().trim().max(160).optional(),
+    preferredLanguage: z.string().trim().max(80).optional(),
+    leadSource: z.string().trim().max(120).optional(),
+    leadStatus: z.string().trim().max(40).optional(),
+    remarks: z.string().trim().max(1500).optional(),
+    profileCategory: z.enum(['existing', 'lead']).optional(),
+    allowDuplicate: z.boolean().optional(),
+  })
+  .strict();
+
+export const bulkImportValidateSchema = z
+  .object({
+    defaultCenterId: z.string().trim().max(80).optional(),
+    rows: z.array(bulkImportRowSchema).min(1).max(500),
+  })
+  .strict();
+
+export const bulkImportCommitSchema = z
+  .object({
+    importJobId: z.string().trim().min(4).max(100),
+    defaultCenterId: z.string().trim().max(80).optional(),
+    duplicatePolicy: z.enum(['skip', 'allow_selected']).default('skip'),
+    rows: z.array(bulkImportRowSchema).min(1).max(500),
+  })
+  .strict();
+
+export const recordingSessionUpsertSchema = z
+  .object({
+    sessionId: z.string().trim().min(4).max(100),
+    studentId: z.string().trim().max(100).default(''),
+    studentName: z.string().trim().max(120).optional(),
+    status: recordingSessionStatusSchema,
+    uploadedFileMeta: z
+      .object({
+        name: z.string().trim().min(1).max(260),
+        mimeType: z.string().trim().max(120),
+        sizeBytes: z.number().int().min(0).max(25_000_000),
+        uploadedAt: z.string().trim().max(60),
+        hasLocalAudio: z.boolean().optional(),
+      })
+      .strict()
+      .nullable()
+      .default(null),
+    speakerHint: z.string().trim().max(500).default(''),
+    transcript: z.string().max(100000).default(''),
+    callerContext: callerContextSchema,
+    analysis: analyzeCallOutputSchema.nullable().default(null),
+    saved: z.boolean().default(false),
+    savedCallId: z.string().trim().max(100).optional(),
+    errorMsg: z.string().max(500).nullable().default(null),
+    statusMessage: z.string().max(500).nullable().default(null),
+    isTranscriptionPaused: z.boolean().default(false),
+    isAnalysisPaused: z.boolean().default(false),
+    createdAt: z.string().trim().max(60).optional(),
+    updatedAt: z.string().trim().max(60).optional(),
   })
   .strict();

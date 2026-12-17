@@ -16,11 +16,7 @@ import {
   type Unsubscribe,
 } from 'firebase/firestore';
 import { db } from '../lib/firebase';
-import {
-  INITIAL_CALLS,
-  INITIAL_KNOWLEDGE_BASE,
-  INITIAL_STUDENTS,
-} from '../data/seedData';
+import { INITIAL_KNOWLEDGE_BASE } from '../data/seedData';
 import {
   normalizeCampus,
   type AppNotification,
@@ -31,6 +27,66 @@ import {
   type StudentNote,
   type StudentProfile,
 } from '../types';
+
+const SESSION_INIT_STORAGE_PREFIX = 'counseliq_ws_init_v2_';
+const LOGIN_TOUCH_INTERVAL_MS = 12 * 60 * 60 * 1000;
+const initializedUidsInMemory = new Set<string>();
+const knownExistingNotes = new Set<string>();
+
+function noteCacheKey(uid: string, studentId: string, noteId: string) {
+  return `${uid}::${studentId}::${noteId}`;
+}
+
+export function clearUserWorkspaceInitCache(uid?: string) {
+  if (uid) {
+    initializedUidsInMemory.delete(uid);
+  } else {
+    initializedUidsInMemory.clear();
+  }
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      if (uid) {
+        sessionStorage.removeItem(`${SESSION_INIT_STORAGE_PREFIX}${uid}`);
+      } else {
+        for (let i = sessionStorage.length - 1; i >= 0; i--) {
+          const k = sessionStorage.key(i);
+          if (k && k.startsWith(SESSION_INIT_STORAGE_PREFIX)) {
+            sessionStorage.removeItem(k);
+          }
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function markUidInitializedThisSession(uid: string) {
+  initializedUidsInMemory.add(uid);
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(`${SESSION_INIT_STORAGE_PREFIX}${uid}`, '1');
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+function isUidInitializedThisSession(uid: string): boolean {
+  if (initializedUidsInMemory.has(uid)) return true;
+  try {
+    if (
+      typeof sessionStorage !== 'undefined' &&
+      sessionStorage.getItem(`${SESSION_INIT_STORAGE_PREFIX}${uid}`) === '1'
+    ) {
+      initializedUidsInMemory.add(uid);
+      return true;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return false;
+}
 
 function userDocRef(uid: string) {
   if (!db) throw new Error('Firestore is not initialized.');
@@ -59,21 +115,19 @@ async function seedInitialCollections(uid: string): Promise<void> {
   if (!db) return;
   const batch = writeBatch(db);
 
-  for (const student of INITIAL_STUDENTS) {
-    batch.set(doc(db, 'users', uid, 'students', student.id), student);
-  }
-  for (const call of INITIAL_CALLS) {
-    batch.set(doc(db, 'users', uid, 'calls', call.id), call);
-  }
-  for (const item of INITIAL_KNOWLEDGE_BASE) {
-    batch.set(doc(db, 'users', uid, 'knowledgeBase', item.id), item);
+  // Never seed demo students (e.g., Aarav STU-101) or demo calls (CALL-501) into real production workspaces.
+  const existingKbSnap = await getDocs(query(userSubcollection(uid, 'knowledgeBase'), limit(1)));
+  if (existingKbSnap.empty) {
+    for (const item of INITIAL_KNOWLEDGE_BASE) {
+      batch.set(doc(db, 'users', uid, 'knowledgeBase', item.id), item);
+    }
   }
 
   batch.set(
     userDocRef(uid),
     {
       initializedAt: serverTimestamp(),
-      schemaVersion: 1,
+      schemaVersion: 2,
     },
     { merge: true }
   );
@@ -125,33 +179,97 @@ async function migrateLegacyCampusesInWorkspace(uid: string): Promise<void> {
  */
 export async function initializeUserDatabase(user: User): Promise<void> {
   if (!db) return;
+  if (isUidInitializedThisSession(user.uid)) return;
 
   const safeDisplayName = (
     user.displayName?.trim() ||
     user.email?.split('@')[0]?.trim() ||
     'Counselor'
   ).slice(0, 120);
+  const safeEmail = (user.email ?? '').slice(0, 320);
   const safePhotoUrl =
     user.photoURL && /^https?:\/\//i.test(user.photoURL) ? user.photoURL.slice(0, 2048) : '';
 
-  await setDoc(
-    userDocRef(user.uid),
-    {
-      uid: user.uid,
-      email: (user.email ?? '').slice(0, 320),
-      displayName: safeDisplayName,
-      photoURL: safePhotoUrl,
-      lastLoginAt: serverTimestamp(),
-    },
-    { merge: true }
-  );
+  const ref = userDocRef(user.uid);
+  const existingUserSnap = await getDoc(ref);
+  const data = existingUserSnap.exists()
+    ? (existingUserSnap.data() as Record<string, unknown>)
+    : null;
 
-  const existingSnap = await getDocs(query(userSubcollection(user.uid, 'students'), limit(1)));
-  if (existingSnap.empty) {
-    await seedInitialCollections(user.uid);
-  } else {
+  const currentSchema = typeof data?.schemaVersion === 'number' ? data.schemaVersion : 0;
+  const hasInitializedAt = Boolean(data?.initializedAt);
+  const lastLoginMs =
+    data?.lastLoginAt instanceof Timestamp ? data.lastLoginAt.toMillis() : 0;
+  const loginStale = !lastLoginMs || Date.now() - lastLoginMs > LOGIN_TOUCH_INTERVAL_MS;
+  const identityChanged =
+    !data ||
+    data.displayName !== safeDisplayName ||
+    data.email !== safeEmail ||
+    data.photoURL !== safePhotoUrl ||
+    data.uid !== user.uid;
+
+  if (identityChanged || loginStale || currentSchema < 2 || !hasInitializedAt) {
+    try {
+      await setDoc(
+        ref,
+        {
+          uid: user.uid,
+          email: safeEmail,
+          displayName: safeDisplayName,
+          photoURL: safePhotoUrl,
+          ...(loginStale || !data?.lastLoginAt ? { lastLoginAt: serverTimestamp() } : {}),
+          ...(hasInitializedAt ? {} : { initializedAt: serverTimestamp() }),
+          ...(currentSchema >= 2 ? {} : { schemaVersion: 2 }),
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      // Backend /api/auth/session already maintains the authoritative user document via Admin SDK.
+      // Do not fail workspace initialization if client rules restrict touching an admin-provisioned doc.
+      console.warn(
+        '[Workspace] Skipped optional client profile sync:',
+        err instanceof Error ? err.message : 'permission warning'
+      );
+    }
+  }
+
+  if (!hasInitializedAt) {
+    await seedInitialCollections(user.uid).catch(() => {});
+    if (currentSchema < 2) {
+      await migrateLegacyCampusesInWorkspace(user.uid).catch(() => {});
+    }
+  } else if (currentSchema < 2) {
     await migrateLegacyCampusesInWorkspace(user.uid).catch(() => {});
   }
+
+  markUidInitializedThisSession(user.uid);
+}
+
+export function subscribeToUserKnowledgeBaseInDb(
+  uid: string,
+  onChange: (items: KnowledgeBaseItem[]) => void,
+  onError?: (err: Error) => void
+): Unsubscribe {
+  if (!db) return () => {};
+  return onSnapshot(
+    query(userSubcollection(uid, 'knowledgeBase'), limit(150)),
+    (snap) => {
+      const rows = snap.docs
+        .map((d) => {
+          const item = d.data() as KnowledgeBaseItem;
+          return {
+            ...item,
+            campus:
+              item.campus === 'All Campuses'
+                ? ('All Campuses' as const)
+                : resolveMigratedCampusForRecord(d.id, item.campus),
+          };
+        })
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+      onChange(rows);
+    },
+    (err) => onError?.(err)
+  );
 }
 
 export function subscribeToUserWorkspace(
@@ -166,7 +284,7 @@ export function subscribeToUserWorkspace(
   if (!db) return () => {};
 
   const unsubStudents = onSnapshot(
-    userSubcollection(uid, 'students'),
+    query(userSubcollection(uid, 'students'), limit(250)),
     (snap) => {
       const rows = snap.docs.map((d) => {
         const s = d.data() as StudentProfile;
@@ -178,21 +296,21 @@ export function subscribeToUserWorkspace(
   );
 
   const unsubCalls = onSnapshot(
-    userSubcollection(uid, 'calls'),
+    query(userSubcollection(uid, 'calls'), limit(150)),
     (snap) => {
       const rows = snap.docs
         .map((d) => {
           const c = d.data() as CallRecord;
           return { ...c, campus: resolveMigratedCampusForRecord(d.id, c.campus) };
         })
-        .sort((a, b) => b.date.localeCompare(a.date));
+        .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
       callbacks.onCalls(rows);
     },
     (err) => callbacks.onError?.(err)
   );
 
   const unsubKb = onSnapshot(
-    userSubcollection(uid, 'knowledgeBase'),
+    query(userSubcollection(uid, 'knowledgeBase'), limit(150)),
     (snap) => {
       const rows = snap.docs
         .map((d) => {
@@ -205,7 +323,7 @@ export function subscribeToUserWorkspace(
                 : resolveMigratedCampusForRecord(d.id, item.campus),
           };
         })
-        .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
       callbacks.onKnowledgeBase(rows);
     },
     (err) => callbacks.onError?.(err)
@@ -308,10 +426,13 @@ export function subscribeToStudentNoteInDb(
   return onSnapshot(
     studentNoteDocRef(uid, studentId, noteId),
     (snap) => {
+      const key = noteCacheKey(uid, studentId, noteId);
       if (!snap.exists()) {
+        knownExistingNotes.delete(key);
         onChange(null);
         return;
       }
+      knownExistingNotes.add(key);
       const data = snap.data({ serverTimestamps: 'estimate' }) as {
         noteId?: string;
         studentId?: string;
@@ -343,6 +464,21 @@ export async function saveStudentNoteToDb(
 ): Promise<void> {
   if (!db) return;
   const ref = studentNoteDocRef(uid, studentId, noteId);
+  const key = noteCacheKey(uid, studentId, noteId);
+
+  if (knownExistingNotes.has(key)) {
+    try {
+      await updateDoc(ref, {
+        content,
+        updatedAt: serverTimestamp(),
+        updatedBy: uid,
+      });
+      return;
+    } catch {
+      knownExistingNotes.delete(key);
+    }
+  }
+
   const existing = await getDoc(ref);
   if (!existing.exists()) {
     await setDoc(ref, {
@@ -361,6 +497,7 @@ export async function saveStudentNoteToDb(
       updatedBy: uid,
     });
   }
+  knownExistingNotes.add(key);
 }
 
 export async function deleteStudentNoteInDb(
@@ -369,6 +506,7 @@ export async function deleteStudentNoteInDb(
   noteId = 'primary'
 ): Promise<void> {
   if (!db) return;
+  knownExistingNotes.delete(noteCacheKey(uid, studentId, noteId));
   await deleteDoc(studentNoteDocRef(uid, studentId, noteId));
 }
 
@@ -379,7 +517,7 @@ export function subscribeToNotificationsInDb(
 ): Unsubscribe {
   if (!db) return () => {};
   return onSnapshot(
-    userSubcollection(uid, 'notifications'),
+    query(userSubcollection(uid, 'notifications'), limit(200)),
     (snap) => {
       const rows = snap.docs.map((d) => d.data() as AppNotification);
       onChange(rows);

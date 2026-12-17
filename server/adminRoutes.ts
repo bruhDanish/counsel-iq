@@ -3,6 +3,7 @@ import {
   getPlatformSecuritySettings,
   acceptInvitationToken,
   AdminOperationError,
+  assignCounselorToTeamLead,
   bootstrapUserSessionOnLogin,
   completeFirstLoginActivation,
   createInstitution,
@@ -27,6 +28,7 @@ import {
 } from './adminStore.js';
 import {
   hasAdminServiceAccountCredentials,
+  isTransientFirestoreError,
   requireAdmin,
   requireAuth,
   requirePermission,
@@ -36,6 +38,7 @@ import {
 import { ALL_PERMISSIONS, ROLE_DEFAULT_PERMISSIONS } from './permissions.js';
 import {
   acceptInvitationSchema,
+  adminAssignTeamLeadSchema,
   adminCreateInstitutionSchema,
   adminCreateInvitationSchema,
   adminCreateUserSchema,
@@ -79,7 +82,21 @@ function handleAdminError(
   }
 
   const rawMsg = err instanceof Error ? err.message : String(err);
-  console.error(`[Admin API Error] requestId=${req.requestId ?? 'n/a'}`, rawMsg.slice(0, 300));
+  const errCode = (err as { code?: unknown })?.code ?? 'UNKNOWN';
+  console.error(
+    `[Admin API Error] requestId=${req.requestId ?? 'n/a'} method=${req.method} path=${req.originalUrl} uid=${req.authUser?.uid ?? 'anon'} code=${String(errCode)}`,
+    rawMsg.slice(0, 360)
+  );
+
+  if (isTransientFirestoreError(err)) {
+    res.status(503).json({
+      error: 'Database service is temporarily busy or quota-limited. Please retry in a few moments.',
+      code: 'DATABASE_UNAVAILABLE',
+      requestId: req.requestId,
+    });
+    return;
+  }
+
   res.status(500).json({
     error: `Unexpected server error during administrative operation (ref: ${req.requestId ?? 'n/a'}).`,
     requestId: req.requestId,
@@ -213,6 +230,7 @@ export function createAdminRouter() {
         primaryCenterId: parsed.data.primaryCenterId,
         designation: parsed.data.designation,
         phone: parsed.data.phone,
+        teamLeadUid: parsed.data.teamLeadUid,
         role: parsed.data.role,
         permissions: parsed.data.permissions,
         provisionMethod: parsed.data.provisionMethod,
@@ -247,6 +265,37 @@ export function createAdminRouter() {
       });
     }
   });
+
+  router.patch(
+    '/users/:uid/team-lead',
+    requirePermission('users.edit'),
+    async (req: Request, res: Response) => {
+      const parsed = adminAssignTeamLeadSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({
+          error: 'Invalid team lead assignment payload.',
+          requestId: req.requestId,
+        });
+        return;
+      }
+
+      try {
+        const user = await assignCounselorToTeamLead({
+          actor: req.authUser!,
+          counselorUid: req.params.uid,
+          teamLeadUid: parsed.data.teamLeadUid,
+          req,
+        });
+        res.json({ user });
+      } catch (err) {
+        handleAdminError(req, res, err, {
+          action: 'TEAM_LEAD_ASSIGN',
+          targetType: 'user',
+          targetId: req.params.uid,
+        });
+      }
+    }
+  );
 
   router.post(
     '/users/:uid/disable',
@@ -513,6 +562,9 @@ export function createAdminRouter() {
           name: parsed.data.name,
           email: parsed.data.email,
           institutionId: parsed.data.institutionId ?? null,
+          centerIds: parsed.data.centerIds,
+          designation: parsed.data.designation,
+          teamLeadUid: parsed.data.teamLeadUid,
           role: parsed.data.role,
           permissions: parsed.data.permissions,
           provisionMethod: 'invite',

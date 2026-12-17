@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
@@ -39,6 +39,7 @@ import {
 import type { CenterRecord } from '../../types';
 import {
   AdminApiError,
+  assignCounselorTeamLead,
   createInstitutionRecord,
   createManagedUserOrInvite,
   deleteManagedUser,
@@ -87,6 +88,7 @@ import {
 type AdminSection =
   | 'overview'
   | 'users'
+  | 'teams'
   | 'admins'
   | 'centers'
   | 'institutions'
@@ -128,6 +130,7 @@ export default function AdminDashboardView({
         [
           { id: 'overview', label: 'Overview', icon: Activity, allowed: can('analytics.view') },
           { id: 'users', label: 'User Management', icon: Users, allowed: can('users.view') },
+          { id: 'teams', label: 'Team Hierarchy', icon: Sliders, allowed: can('users.view') },
           {
             id: 'admins',
             label: 'Admin Management',
@@ -193,6 +196,8 @@ export default function AdminDashboardView({
   // Audit filters
   const [auditQuery, setAuditQuery] = useState('');
   const [expandedAuditId, setExpandedAuditId] = useState<string | null>(null);
+  const [teamCenterFilter, setTeamCenterFilter] = useState<string>('all');
+  const [teamLeadFilter, setTeamLeadFilter] = useState<string>('all');
 
   // Permission editor selection
   const [selectedAdminUidForPerms, setSelectedAdminUidForPerms] = useState<string>('');
@@ -212,6 +217,7 @@ export default function AdminDashboardView({
   const [demoteTarget, setDemoteTarget] = useState<ManagedUser | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ManagedUser | null>(null);
   const [disableConfirmTarget, setDisableConfirmTarget] = useState<ManagedUser | null>(null);
+  const [disableBusy, setDisableBusy] = useState(false);
   const [instModalTarget, setInstModalTarget] = useState<{ open: boolean; item: InstitutionRecord | null }>({
     open: false,
     item: null,
@@ -222,85 +228,136 @@ export default function AdminDashboardView({
   });
   const [reauthRetryFn, setReauthRetryFn] = useState<(() => Promise<void>) | null>(null);
   const [copiedInviteUrl, setCopiedInviteUrl] = useState<string | null>(null);
+  const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
+  const loadAllInFlightRef = useRef<Promise<void> | null>(null);
+  const loadedScopesRef = useRef<Set<'invitations' | 'audit' | 'settings'>>(new Set());
 
   // Quick candidate selector inside Admin Management tab
   const [promoteCandidateUid, setPromoteCandidateUid] = useState('');
 
   const loadAll = useCallback(
-    async (silent = false) => {
+    async (
+      silent = false,
+      scopes?: Array<'overview' | 'users' | 'institutions' | 'invitations' | 'audit' | 'settings' | 'centers'>
+    ) => {
+      if (loadAllInFlightRef.current && !scopes) {
+        return loadAllInFlightRef.current;
+      }
+
+      const targetScopes = new Set(
+        scopes ?? ['overview', 'users', 'institutions', 'invitations', 'audit', 'settings', 'centers']
+      );
+
       if (silent) setRefreshing(true);
       else setLoading(true);
       setErrorBanner(null);
 
-      try {
-        const results = await Promise.allSettled([
-          can('analytics.view') ? fetchAdminOverview() : Promise.resolve(null),
-          can('users.view') ? fetchManagedUsers() : Promise.resolve([]),
-          can('institutions.view') ? fetchInstitutions() : Promise.resolve([]),
-          can('users.view') ? fetchInvitations() : Promise.resolve([]),
-          can('audit_logs.view') ? fetchAuditLogs(120) : Promise.resolve([]),
-          can('settings.manage') || session.role === 'super_admin'
-            ? fetchPlatformSecuritySettings()
-            : Promise.resolve(null),
-          can('centers.view') || session.role === 'super_admin'
-            ? fetchAuthorizedCenters()
-            : Promise.resolve([]),
-        ]);
+      const runner = (async () => {
+        try {
+          const results = await Promise.allSettled([
+            targetScopes.has('overview') && can('analytics.view')
+              ? fetchAdminOverview()
+              : Promise.resolve(undefined),
+            targetScopes.has('users') && can('users.view')
+              ? fetchManagedUsers()
+              : Promise.resolve(undefined),
+            targetScopes.has('institutions') && can('institutions.view')
+              ? fetchInstitutions()
+              : Promise.resolve(undefined),
+            targetScopes.has('invitations') && can('users.view')
+              ? fetchInvitations()
+              : Promise.resolve(undefined),
+            targetScopes.has('audit') && can('audit_logs.view')
+              ? fetchAuditLogs(120)
+              : Promise.resolve(undefined),
+            targetScopes.has('settings') && (can('settings.manage') || session.role === 'super_admin')
+              ? fetchPlatformSecuritySettings()
+              : Promise.resolve(undefined),
+            targetScopes.has('centers') && (can('centers.view') || session.role === 'super_admin')
+              ? fetchAuthorizedCenters()
+              : Promise.resolve(undefined),
+          ]);
 
-        const firstRejected = results.find((r) => r.status === 'rejected') as
-          | PromiseRejectedResult
-          | undefined;
-        if (firstRejected?.reason instanceof AdminApiError) {
-          if (firstRejected.reason.code === 'ADMIN_CREDENTIALS_MISSING') {
-            setCredentialsMissing(true);
+          const firstRejected = results.find((r) => r.status === 'rejected') as
+            | PromiseRejectedResult
+            | undefined;
+          if (firstRejected?.reason instanceof AdminApiError) {
+            if (firstRejected.reason.code === 'ADMIN_CREDENTIALS_MISSING') {
+              setCredentialsMissing(true);
+            } else {
+              setErrorBanner(firstRejected.reason.message);
+            }
+          } else if (firstRejected) {
+            setErrorBanner(
+              firstRejected.reason instanceof Error
+                ? firstRejected.reason.message
+                : 'Failed to load administrative records.'
+            );
           } else {
-            setErrorBanner(firstRejected.reason.message);
+            setCredentialsMissing(false);
           }
-        } else if (firstRejected) {
-          setErrorBanner(
-            firstRejected.reason instanceof Error
-              ? firstRejected.reason.message
-              : 'Failed to load administrative records.'
-          );
-        } else {
-          setCredentialsMissing(false);
-        }
 
-        if (results[0].status === 'fulfilled' && results[0].value) {
-          setOverview(results[0].value);
+          if (results[0].status === 'fulfilled' && results[0].value !== undefined) {
+            setOverview(results[0].value);
+          }
+          if (results[1].status === 'fulfilled' && results[1].value !== undefined) {
+            setUsers(results[1].value);
+          }
+          if (results[2].status === 'fulfilled' && results[2].value !== undefined) {
+            setInstitutions(results[2].value);
+          }
+          if (results[3].status === 'fulfilled' && results[3].value !== undefined) {
+            loadedScopesRef.current.add('invitations');
+            setInvitations(results[3].value);
+          }
+          if (results[4].status === 'fulfilled' && results[4].value !== undefined) {
+            loadedScopesRef.current.add('audit');
+            setAuditLogs(results[4].value);
+          }
+          if (results[5].status === 'fulfilled' && results[5].value !== undefined) {
+            loadedScopesRef.current.add('settings');
+            setSecuritySettings(results[5].value);
+            setSettingsDraft(results[5].value);
+            setAllowedDomainsText(results[5].value.allowedDomains.join(', '));
+          }
+          if (results[6].status === 'fulfilled' && results[6].value !== undefined) {
+            setCenters(results[6].value);
+            onCentersChanged?.(results[6].value);
+          }
+        } finally {
+          setLoading(false);
+          setRefreshing(false);
+          if (!scopes) {
+            loadAllInFlightRef.current = null;
+          }
         }
-        if (results[1].status === 'fulfilled') {
-          setUsers(results[1].value);
-        }
-        if (results[2].status === 'fulfilled') {
-          setInstitutions(results[2].value);
-        }
-        if (results[3].status === 'fulfilled') {
-          setInvitations(results[3].value);
-        }
-        if (results[4].status === 'fulfilled') {
-          setAuditLogs(results[4].value);
-        }
-        if (results[5].status === 'fulfilled' && results[5].value) {
-          setSecuritySettings(results[5].value);
-          setSettingsDraft(results[5].value);
-          setAllowedDomainsText(results[5].value.allowedDomains.join(', '));
-        }
-        if (results[6].status === 'fulfilled') {
-          setCenters(results[6].value);
-          onCentersChanged?.(results[6].value);
-        }
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
+      })();
+
+      if (!scopes) {
+        loadAllInFlightRef.current = runner;
       }
+      return runner;
     },
-    [can, session.role]
+    [can, session.role, onCentersChanged]
   );
 
   useEffect(() => {
-    void loadAll(false);
+    void loadAll(false, ['overview', 'users', 'institutions', 'centers']);
   }, [loadAll]);
+
+  // Lazily fetch secondary tabs only when opened for the first time
+  useEffect(() => {
+    if (section === 'invitations' && !loadedScopesRef.current.has('invitations')) {
+      void loadAll(true, ['invitations']);
+    } else if (section === 'audit' && !loadedScopesRef.current.has('audit')) {
+      void loadAll(true, ['audit']);
+    } else if (
+      (section === 'settings' || section === 'permissions') &&
+      !loadedScopesRef.current.has('settings')
+    ) {
+      void loadAll(true, ['settings']);
+    }
+  }, [section, loadAll]);
 
   const runWithReauthHandling = useCallback(async (action: () => Promise<void>) => {
     try {
@@ -369,6 +426,44 @@ export default function AdminDashboardView({
     [users]
   );
 
+  const activeTeamLeads = useMemo(
+    () =>
+      users
+        .filter((u) => u.status === 'active' && u.role === 'lead')
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [users]
+  );
+
+  const activeCounselors = useMemo(
+    () =>
+      users
+        .filter((u) => u.status === 'active' && u.role === 'counselor')
+        .sort((a, b) => a.displayName.localeCompare(b.displayName)),
+    [users]
+  );
+
+  const handleAssignTeamLeadAction = async (counselor: ManagedUser, nextLeadUid: string | null) => {
+    const key = `team-assign:${counselor.uid}`;
+    if (busyActionKey === key) return;
+    setBusyActionKey(key);
+    try {
+      await assignCounselorTeamLead(counselor.uid, nextLeadUid);
+      const nextLeadName = nextLeadUid
+        ? activeTeamLeads.find((tl) => tl.uid === nextLeadUid)?.displayName ?? 'Team Lead'
+        : null;
+      onToast(
+        nextLeadName
+          ? `Assigned ${counselor.displayName} under Team Lead ${nextLeadName}.`
+          : `Removed ${counselor.displayName} from their Reporting Team Lead.`
+      );
+      await loadAll(true, ['users', 'overview']);
+    } catch (err) {
+      onToast(err instanceof Error ? err.message : 'Unable to update team assignment.');
+    } finally {
+      setBusyActionKey((cur) => (cur === key ? null : cur));
+    }
+  };
+
   const ordinaryAdminAccounts = useMemo(
     () => users.filter((u) => u.role === 'admin' && u.status !== 'deleted'),
     [users]
@@ -417,7 +512,8 @@ export default function AdminDashboardView({
   };
 
   const handleConfirmDisableToggle = async () => {
-    if (!disableConfirmTarget) return;
+    if (!disableConfirmTarget || disableBusy) return;
+    setDisableBusy(true);
     const nextDisabled = disableConfirmTarget.status === 'active';
     try {
       await setManagedUserDisabled(disableConfirmTarget.uid, nextDisabled);
@@ -427,9 +523,11 @@ export default function AdminDashboardView({
           : `Re-enabled ${disableConfirmTarget.email}.`
       );
       setDisableConfirmTarget(null);
-      await loadAll(true);
+      await loadAll(true, ['users', 'overview']);
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Failed to update account status.');
+      onToast(err instanceof Error ? err.message : 'Unable to update user status.');
+    } finally {
+      setDisableBusy(false);
     }
   };
 
@@ -440,7 +538,7 @@ export default function AdminDashboardView({
       await runWithReauthHandling(async () => {
         await updateAdminUserPermissions(selectedAdminUidForPerms, draftPerms);
         onToast('Updated administrator permissions and forced token refresh.');
-        await loadAll(true);
+        await loadAll(true, ['users', 'overview']);
       });
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to save permissions.');
@@ -468,7 +566,7 @@ export default function AdminDashboardView({
         setSecuritySettings(saved);
         setSettingsDraft(saved);
         onToast('Platform security settings updated and recorded in audit logs.');
-        await loadAll(true);
+        await loadAll(true, ['overview']);
       });
     } catch (err) {
       onToast(err instanceof Error ? err.message : 'Failed to update settings.');
@@ -797,6 +895,11 @@ export default function AdminDashboardView({
                           </td>
                           <td className="py-3 px-3">
                             <RoleBadge role={u.role} isProtected={u.isProtectedInitialSuperAdmin} />
+                            {u.role === 'counselor' && (
+                              <div className="text-[10px] text-[var(--text-muted)] mt-1">
+                                Lead: {u.teamLeadName ?? 'Unassigned'}
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 px-3 text-[var(--text-secondary)]">
                             {u.institutionName ?? 'Platform'}
@@ -1147,7 +1250,11 @@ export default function AdminDashboardView({
                             </button>
                             <button
                               type="button"
+                              disabled={busyActionKey === `center-toggle:${c.id}`}
                               onClick={() => {
+                                const key = `center-toggle:${c.id}`;
+                                if (busyActionKey === key) return;
+                                setBusyActionKey(key);
                                 void updateCenter(c.id, {
                                   status: c.status === 'active' ? 'inactive' : 'active',
                                 })
@@ -1157,11 +1264,12 @@ export default function AdminDashboardView({
                                         ? `Deactivated center ${c.name}.`
                                         : `Activated center ${c.name}.`
                                     );
-                                    void loadAll(true);
+                                    void loadAll(true, ['centers', 'overview']);
                                   })
                                   .catch((err) =>
                                     onToast(err instanceof Error ? err.message : 'Unable to update center status.')
-                                  );
+                                  )
+                                  .finally(() => setBusyActionKey((cur) => (cur === key ? null : cur)));
                               }}
                               className="ciq-btn-secondary !min-h-[32px] !text-[11px]"
                             >
@@ -1170,11 +1278,15 @@ export default function AdminDashboardView({
                             {session.role === 'super_admin' && (
                               <button
                                 type="button"
+                                disabled={busyActionKey === `center-delete:${c.id}`}
                                 onClick={() => {
+                                  const key = `center-delete:${c.id}`;
+                                  if (busyActionKey === key) return;
+                                  setBusyActionKey(key);
                                   void deleteCenterIfUnused(c.id)
                                     .then(() => {
                                       onToast(`Removed unused center ${c.name}.`);
-                                      void loadAll(true);
+                                      void loadAll(true, ['centers', 'overview']);
                                     })
                                     .catch((err) =>
                                       onToast(
@@ -1182,7 +1294,8 @@ export default function AdminDashboardView({
                                           ? err.message
                                           : 'Center has assigned users, leads, or tasks and cannot be deleted.'
                                       )
-                                    );
+                                    )
+                                    .finally(() => setBusyActionKey((cur) => (cur === key ? null : cur)));
                                 }}
                                 className="ciq-btn-ghost !min-h-[32px] !text-[11px]"
                                 style={{ color: 'var(--status-danger-text)' }}
@@ -1198,6 +1311,254 @@ export default function AdminDashboardView({
                   })}
                 </div>
               )}
+            </div>
+          )}
+
+          {/* TEAM HIERARCHY (Team Leads -> Counselors) */}
+          {section === 'teams' && (
+            <div className="space-y-4">
+              <div className="ciq-card p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="space-y-0.5 min-w-0">
+                  <h3 className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                    Team Lead — Counselor Reporting Hierarchy
+                  </h3>
+                  <p className="text-xs text-[var(--text-secondary)]">
+                    Assign active counselors to a single Reporting Team Lead within compatible center &amp; institution scopes.
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    aria-label="Filter team hierarchy by center"
+                    value={teamCenterFilter}
+                    onChange={(e) => setTeamCenterFilter(e.target.value)}
+                    className="ciq-input !h-8 !py-0 !text-xs w-auto"
+                  >
+                    <option value="all">All Permitted Centers</option>
+                    {centers.filter((c) => c.status === 'active').map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Filter team hierarchy by Team Lead"
+                    value={teamLeadFilter}
+                    onChange={(e) => setTeamLeadFilter(e.target.value)}
+                    className="ciq-input !h-8 !py-0 !text-xs w-auto"
+                  >
+                    <option value="all">All Team Leads ({activeTeamLeads.length})</option>
+                    {activeTeamLeads.map((tl) => (
+                      <option key={tl.uid} value={tl.uid}>
+                        {tl.displayName}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {activeTeamLeads.length === 0 ? (
+                <div className="ciq-card p-8 text-center text-xs text-[var(--text-secondary)] space-y-2">
+                  <p>No active Team Lead accounts exist yet. Create or update a user with the Team Lead role first.</p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  {activeTeamLeads
+                    .filter((tl) => {
+                      if (teamLeadFilter !== 'all' && tl.uid !== teamLeadFilter) return false;
+                      if (teamCenterFilter !== 'all' && !tl.centerIds.includes(teamCenterFilter)) return false;
+                      return true;
+                    })
+                    .map((tl) => {
+                      const reports = activeCounselors.filter(
+                        (c) =>
+                          c.teamLeadUid === tl.uid &&
+                          (teamCenterFilter === 'all' || c.centerIds.includes(teamCenterFilter))
+                      );
+                      const compatibleLeads = activeTeamLeads.filter(
+                        (other) =>
+                          other.uid !== tl.uid &&
+                          (!tl.institutionId || !other.institutionId || other.institutionId === tl.institutionId)
+                      );
+                      return (
+                        <div key={tl.uid} className="ciq-card p-4 space-y-3">
+                          <div className="flex items-start justify-between gap-2 border-b border-[var(--border-primary)] pb-3">
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-mono text-sm font-bold text-[var(--text-primary)]">
+                                  {tl.displayName}
+                                </span>
+                                <RoleBadge role="lead" />
+                              </div>
+                              <div className="font-mono text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+                                {tl.email}
+                              </div>
+                              <div className="flex flex-wrap gap-1.5 mt-1.5">
+                                {(tl.centerNames ?? tl.centerIds).map((cname) => (
+                                  <span
+                                    key={cname}
+                                    className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)]"
+                                  >
+                                    {cname}
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                            <span className="font-mono text-[11px] font-bold px-2 py-1 rounded bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)] shrink-0">
+                              {reports.length} {reports.length === 1 ? 'Counselor' : 'Counselors'}
+                            </span>
+                          </div>
+
+                          {reports.length === 0 ? (
+                            <div className="text-xs text-[var(--text-muted)] py-2">
+                              No counselors currently assigned under {tl.displayName}.
+                            </div>
+                          ) : (
+                            <div className="divide-y divide-[var(--border-primary)]">
+                              {reports.map((c) => {
+                                const busy = busyActionKey === `team-assign:${c.uid}`;
+                                return (
+                                  <div
+                                    key={c.uid}
+                                    className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="font-medium text-[var(--text-primary)] truncate">
+                                        {c.displayName}
+                                      </div>
+                                      <div className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                                        {c.email} · {(c.centerNames ?? c.centerIds).join(', ')}
+                                      </div>
+                                    </div>
+                                    {can('users.edit') && (
+                                      <div className="flex items-center gap-1.5 shrink-0">
+                                        {compatibleLeads.length > 0 && (
+                                          <select
+                                            aria-label={`Reassign ${c.displayName} to another Team Lead`}
+                                            disabled={busy}
+                                            value=""
+                                            onChange={(e) => {
+                                              if (e.target.value) {
+                                                void handleAssignTeamLeadAction(c, e.target.value);
+                                              }
+                                            }}
+                                            className="ciq-input !h-7 !py-0 !text-[11px] w-auto"
+                                          >
+                                            <option value="">Reassign to...</option>
+                                            {compatibleLeads
+                                              .filter((cand) => {
+                                                const candCenters = Array.isArray(cand.centerIds) ? cand.centerIds : [];
+                                                const cCenters = Array.isArray(c.centerIds) ? c.centerIds : [];
+                                                return candCenters.some((cid) => cCenters.includes(cid));
+                                              })
+                                              .map((cand) => (
+                                                <option key={cand.uid} value={cand.uid}>
+                                                  {cand.displayName}
+                                                </option>
+                                              ))}
+                                          </select>
+                                        )}
+                                        <button
+                                          type="button"
+                                          disabled={busy}
+                                          onClick={() => void handleAssignTeamLeadAction(c, null)}
+                                          className="ciq-btn-ghost !min-h-[28px] !px-2 !text-[11px]"
+                                          style={{ color: 'var(--status-danger-text)' }}
+                                        >
+                                          Remove
+                                        </button>
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+
+              {/* Unassigned Active Counselors */}
+              <div className="ciq-card p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="font-mono text-xs font-bold uppercase tracking-wider text-[var(--text-primary)]">
+                    Unassigned Active Counselors
+                  </h4>
+                </div>
+                {(() => {
+                  const unassigned = activeCounselors.filter(
+                    (c) =>
+                      !c.teamLeadUid &&
+                      (teamCenterFilter === 'all' || c.centerIds.includes(teamCenterFilter))
+                  );
+                  if (unassigned.length === 0) {
+                    return (
+                      <p className="text-xs text-[var(--text-muted)]">
+                        All active counselors in the current filter already report to an active Team Lead.
+                      </p>
+                    );
+                  }
+                  return (
+                    <div className="divide-y divide-[var(--border-primary)]">
+                      {unassigned.map((c) => {
+                        const cCenters = Array.isArray(c.centerIds) ? c.centerIds : [];
+                        const eligibleLeadsForCounselor = activeTeamLeads.filter((tl) => {
+                          const tlCenters = Array.isArray(tl.centerIds) ? tl.centerIds : [];
+                          return (
+                            (!c.institutionId || !tl.institutionId || tl.institutionId === c.institutionId) &&
+                            tlCenters.some((cid) => cCenters.includes(cid))
+                          );
+                        });
+                        const busy = busyActionKey === `team-assign:${c.uid}`;
+                        return (
+                          <div
+                            key={c.uid}
+                            className="py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="font-medium text-[var(--text-primary)] truncate">
+                                {c.displayName}
+                              </div>
+                              <div className="font-mono text-[10px] text-[var(--text-muted)] truncate">
+                                {c.email} · {(c.centerNames ?? c.centerIds).join(', ')}
+                              </div>
+                            </div>
+                            {can('users.edit') && (
+                              <div className="shrink-0">
+                                {eligibleLeadsForCounselor.length > 0 ? (
+                                  <select
+                                    aria-label={`Assign ${c.displayName} to Team Lead`}
+                                    disabled={busy}
+                                    value=""
+                                    onChange={(e) => {
+                                      if (e.target.value) {
+                                        void handleAssignTeamLeadAction(c, e.target.value);
+                                      }
+                                    }}
+                                    className="ciq-input !h-8 !py-0 !text-[11px] w-auto"
+                                  >
+                                    <option value="">Assign Reporting Team Lead...</option>
+                                    {eligibleLeadsForCounselor.map((tl) => (
+                                      <option key={tl.uid} value={tl.uid}>
+                                        {tl.displayName} ({(tl.centerNames ?? tl.centerIds).join(', ')})
+                                      </option>
+                                    ))}
+                                  </select>
+                                ) : (
+                                  <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                    No compatible active Team Lead in center
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
+              </div>
             </div>
           )}
 
@@ -1377,13 +1738,22 @@ export default function AdminDashboardView({
                               {can('users.create') && inv.status !== 'accepted' && (
                                 <button
                                   type="button"
+                                  disabled={busyActionKey === `invite-resend:${inv.id}`}
                                   onClick={() => {
-                                    void resendInvitationRecord(inv.id).then((res) => {
-                                      setCopiedInviteUrl(res.inviteUrl);
-                                      void navigator.clipboard.writeText(res.inviteUrl);
-                                      onToast('Regenerated fresh single-use invitation link.');
-                                      void loadAll(true);
-                                    });
+                                    const key = `invite-resend:${inv.id}`;
+                                    if (busyActionKey === key) return;
+                                    setBusyActionKey(key);
+                                    void resendInvitationRecord(inv.id)
+                                      .then((res) => {
+                                        setCopiedInviteUrl(res.inviteUrl);
+                                        void navigator.clipboard.writeText(res.inviteUrl);
+                                        onToast('Regenerated fresh single-use invitation link.');
+                                        void loadAll(true, ['invitations', 'overview']);
+                                      })
+                                      .catch((err) =>
+                                        onToast(err instanceof Error ? err.message : 'Failed to resend invitation.')
+                                      )
+                                      .finally(() => setBusyActionKey((cur) => (cur === key ? null : cur)));
                                   }}
                                   className="ciq-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
                                 >
@@ -1393,11 +1763,20 @@ export default function AdminDashboardView({
                               {can('users.edit') && inv.status === 'pending' && (
                                 <button
                                   type="button"
+                                  disabled={busyActionKey === `invite-revoke:${inv.id}`}
                                   onClick={() => {
-                                    void revokeInvitationRecord(inv.id).then(() => {
-                                      onToast(`Revoked invitation for ${inv.email}.`);
-                                      void loadAll(true);
-                                    });
+                                    const key = `invite-revoke:${inv.id}`;
+                                    if (busyActionKey === key) return;
+                                    setBusyActionKey(key);
+                                    void revokeInvitationRecord(inv.id)
+                                      .then(() => {
+                                        onToast(`Revoked invitation for ${inv.email}.`);
+                                        void loadAll(true, ['invitations', 'overview']);
+                                      })
+                                      .catch((err) =>
+                                        onToast(err instanceof Error ? err.message : 'Failed to revoke invitation.')
+                                      )
+                                      .finally(() => setBusyActionKey((cur) => (cur === key ? null : cur)));
                                   }}
                                   className="ciq-btn-ghost !min-h-[30px] !px-2.5 !text-[11px]"
                                   style={{ color: 'var(--status-danger-text)' }}
@@ -1756,6 +2135,7 @@ export default function AdminDashboardView({
         <AddUserModal
           institutions={institutions}
           centers={centers}
+          teamLeads={activeTeamLeads}
           actorRole={session.role}
           actorInstitutionId={session.institutionId}
           actorCenterIds={session.centerIds}
@@ -1763,7 +2143,7 @@ export default function AdminDashboardView({
           onSubmit={async (payload) => {
             const res = await createManagedUserOrInvite(payload);
             onToast('Staff user provisioned and activation workflow prepared.');
-            await loadAll(true);
+            await loadAll(true, ['users', 'invitations', 'overview']);
             return res;
           }}
         />
@@ -1774,12 +2154,13 @@ export default function AdminDashboardView({
           user={editUserTarget}
           institutions={institutions}
           centers={centers}
+          teamLeads={activeTeamLeads}
           actorRole={session.role}
           onClose={() => setEditUserTarget(null)}
           onSubmit={async (patch) => {
             await updateManagedUser(editUserTarget.uid, patch);
             onToast(`Updated ${editUserTarget.email}.`);
-            await loadAll(true);
+            await loadAll(true, ['users', 'overview']);
           }}
         />
       )}
@@ -1796,7 +2177,7 @@ export default function AdminDashboardView({
               await createCenter(payload);
               onToast(`Created center ${payload.name} (${payload.code}).`);
             }
-            await loadAll(true);
+            await loadAll(true, ['centers', 'overview']);
           }}
         />
       )}
@@ -1811,7 +2192,7 @@ export default function AdminDashboardView({
               await promoteUserAdmin(promoteTarget.uid, payload);
               onToast(`Promoted ${promoteTarget.email} to ${payload.role}.`);
               setPromoteCandidateUid('');
-              await loadAll(true);
+              await loadAll(true, ['users', 'overview']);
             });
           }}
         />
@@ -1825,7 +2206,7 @@ export default function AdminDashboardView({
             await runWithReauthHandling(async () => {
               await demoteUserAdmin(demoteTarget.uid, payload);
               onToast(`Removed admin access from ${demoteTarget.email}.`);
-              await loadAll(true);
+              await loadAll(true, ['users', 'overview']);
             });
           }}
         />
@@ -1842,7 +2223,7 @@ export default function AdminDashboardView({
               onToast(
                 `Removed login for ${deleteTarget.email}. Student records preserved (${res.reassignedDocuments} reassigned).`
               );
-              await loadAll(true);
+              await loadAll(true, ['users', 'overview']);
             });
           }}
         />
@@ -1870,6 +2251,7 @@ export default function AdminDashboardView({
             <div className="flex justify-end gap-2">
               <button
                 type="button"
+                disabled={disableBusy}
                 onClick={() => setDisableConfirmTarget(null)}
                 className="ciq-btn-secondary"
               >
@@ -1877,9 +2259,11 @@ export default function AdminDashboardView({
               </button>
               <button
                 type="button"
+                disabled={disableBusy}
                 onClick={() => void handleConfirmDisableToggle()}
                 className="ciq-btn-primary"
               >
+                {disableBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 {disableConfirmTarget.status === 'active' ? 'Confirm Disable' : 'Confirm Enable'}
               </button>
             </div>
@@ -1900,7 +2284,7 @@ export default function AdminDashboardView({
               await createInstitutionRecord(payload);
               onToast(`Created institution ${payload.name}.`);
             }
-            await loadAll(true);
+            await loadAll(true, ['institutions', 'overview']);
           }}
         />
       )}
@@ -1911,11 +2295,9 @@ export default function AdminDashboardView({
           onSuccess={() => {
             const fn = reauthRetryFn;
             setReauthRetryFn(null);
-            void fn()
-              .then(() => loadAll(true))
-              .catch((err) =>
-                onToast(err instanceof Error ? err.message : 'Action failed after reauthentication.')
-              );
+            void fn().catch((err) =>
+              onToast(err instanceof Error ? err.message : 'Action failed after reauthentication.')
+            );
           }}
         />
       )}

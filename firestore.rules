@@ -44,6 +44,8 @@ rules_version = '2';
 //      - deletedAt: timestamp | string
 //      - deletedBy: string
 //      - reassignedToUid: string | null
+//      - teamLeadUid: string | null
+//      - teamLeadName: string | null
 //    Client delete: denied (false).
 //
 // 2. Subcollection: users/{userId}/students
@@ -298,7 +300,7 @@ service cloud.firestore {
         'centerIds', 'primaryCenterId', 'designation', 'mustChangePassword',
         'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
         'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
-        'emailVerified'
+        'emailVerified', 'teamLeadUid', 'teamLeadName'
       ]);
     }
 
@@ -431,7 +433,7 @@ service cloud.firestore {
         'centerIds', 'primaryCenterId', 'designation', 'mustChangePassword',
         'isProtectedInitialSuperAdmin', 'status', 'provisionedAt', 'invitedBy',
         'createdAt', 'updatedAt', 'deletedAt', 'deletedBy', 'reassignedToUid',
-        'emailVerified'
+        'emailVerified', 'teamLeadUid', 'teamLeadName'
       ];
       let affected = data.diff(existingData).affectedKeys();
       return affected.hasOnly(clientEditableFields)

@@ -42,6 +42,8 @@ export interface DemoWorkspacePayload {
     role: PlatformRole;
     centerIds: string[];
     designation: string;
+    teamLeadUid?: string | null;
+    teamLeadName?: string | null;
     status: 'active';
   }>;
   students: StudentProfile[];

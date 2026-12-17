@@ -99,7 +99,8 @@ export function ReauthModal({
   const [error, setError] = useState<string | null>(null);
 
   const user = auth?.currentUser;
-  const usesPasswordProvider = user?.providerData.some((p) => p.providerId === 'password');
+  const usesPasswordProvider =
+    Array.isArray(user?.providerData) && user.providerData.some((p) => p.providerId === 'password');
 
   const handleGoogleReauth = async () => {
     if (!user || !googleProvider) return;
@@ -208,6 +209,7 @@ function generateTemporaryPassword(): string {
 export function AddUserModal({
   institutions,
   centers,
+  teamLeads = [],
   actorRole,
   actorInstitutionId,
   actorCenterIds = [],
@@ -216,6 +218,7 @@ export function AddUserModal({
 }: {
   institutions: InstitutionRecord[];
   centers: CenterRecord[];
+  teamLeads?: ManagedUser[];
   actorRole: PlatformRole;
   actorInstitutionId: string | null;
   actorCenterIds?: string[];
@@ -229,6 +232,7 @@ export function AddUserModal({
     primaryCenterId: string | null;
     designation?: string;
     phone?: string;
+    teamLeadUid?: string | null;
     role: PlatformRole;
     permissions?: AdminPermission[];
     provisionMethod: 'invite' | 'direct';
@@ -252,7 +256,18 @@ export function AddUserModal({
   const [designation, setDesignation] = useState('');
   const [phone, setPhone] = useState('');
   const [role, setRole] = useState<PlatformRole>('counselor');
+  const [teamLeadUid, setTeamLeadUid] = useState<string>('');
   const [provisionMethod, setProvisionMethod] = useState<'invite' | 'direct'>('direct');
+
+  const eligibleTeamLeads = teamLeads.filter((tl) => {
+    if (tl.status !== 'active' || tl.role !== 'lead') return false;
+    if (institutionId && tl.institutionId && tl.institutionId !== institutionId) return false;
+    const tlCenters = Array.isArray(tl.centerIds) ? tl.centerIds : [];
+    if (selectedCenterIds.length > 0 && tlCenters.length > 0) {
+      return tlCenters.some((cid) => selectedCenterIds.includes(cid));
+    }
+    return true;
+  });
   const [reviewStep, setReviewStep] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -296,6 +311,10 @@ export function AddUserModal({
         primaryCenterId: selectedCenterIds[0] ?? null,
         designation: designation.trim() || undefined,
         phone: phone.trim() || undefined,
+        teamLeadUid:
+          role === 'counselor' && teamLeadUid && eligibleTeamLeads.some((tl) => tl.uid === teamLeadUid)
+            ? teamLeadUid
+            : null,
         role,
         provisionMethod,
       });
@@ -418,6 +437,17 @@ export function AddUserModal({
                         .join(', ')}
                     </dd>
                   </div>
+                  {role === 'counselor' && (
+                    <div className="sm:col-span-2">
+                      <dt className="font-mono text-[10px] text-[var(--text-muted)]">
+                        REPORTING TEAM LEAD
+                      </dt>
+                      <dd className="text-[var(--text-primary)]">
+                        {eligibleTeamLeads.find((tl) => tl.uid === teamLeadUid)?.displayName ??
+                          'Unassigned'}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </div>
               <div className="flex justify-end gap-2 pt-1">
@@ -473,7 +503,11 @@ export function AddUserModal({
                   </label>
                   <select
                     value={role}
-                    onChange={(e) => setRole(e.target.value as PlatformRole)}
+                    onChange={(e) => {
+                      const nextRole = e.target.value as PlatformRole;
+                      setRole(nextRole);
+                      if (nextRole !== 'counselor') setTeamLeadUid('');
+                    }}
                     className="ciq-input w-full"
                   >
                     <option value="counselor">Counselor</option>
@@ -530,6 +564,31 @@ export function AddUserModal({
                 </div>
               </div>
 
+              {role === 'counselor' && (
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    REPORTING TEAM LEAD
+                  </label>
+                  <select
+                    value={eligibleTeamLeads.some((tl) => tl.uid === teamLeadUid) ? teamLeadUid : ''}
+                    onChange={(e) => setTeamLeadUid(e.target.value)}
+                    className="ciq-input w-full"
+                  >
+                    <option value="">Unassigned (No Team Lead yet)</option>
+                    {eligibleTeamLeads.map((tl) => (
+                      <option key={tl.uid} value={tl.uid}>
+                        {tl.displayName} ({tl.centerNames?.join(', ') || tl.centerIds.join(', ')})
+                      </option>
+                    ))}
+                  </select>
+                  {eligibleTeamLeads.length === 0 && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      No active Team Leads in the selected center(s) yet. You can assign one later from Team Hierarchy.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-1.5">
                 <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
                   ASSIGNED CENTERS * ({selectedCenterIds.length} selected)
@@ -549,6 +608,31 @@ export function AddUserModal({
                   ))}
                 </div>
               </div>
+
+              {role === 'counselor' && (
+                <div className="space-y-1">
+                  <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+                    REPORTING TEAM LEAD
+                  </label>
+                  <select
+                    value={eligibleTeamLeads.some((tl) => tl.uid === teamLeadUid) ? teamLeadUid : ''}
+                    onChange={(e) => setTeamLeadUid(e.target.value)}
+                    className="ciq-input w-full"
+                  >
+                    <option value="">Unassigned (No Team Lead yet)</option>
+                    {eligibleTeamLeads.map((tl) => (
+                      <option key={tl.uid} value={tl.uid}>
+                        {tl.displayName} ({tl.centerNames?.join(', ') || tl.centerIds.join(', ')})
+                      </option>
+                    ))}
+                  </select>
+                  {eligibleTeamLeads.length === 0 && (
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      No active Team Leads in the selected center(s) yet. You can assign one later from Team Hierarchy.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-1.5">
                 <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
@@ -646,6 +730,7 @@ export function EditUserModal({
   user,
   institutions,
   centers,
+  teamLeads = [],
   actorRole,
   onClose,
   onSubmit,
@@ -653,6 +738,7 @@ export function EditUserModal({
   user: ManagedUser;
   institutions: InstitutionRecord[];
   centers: CenterRecord[];
+  teamLeads?: ManagedUser[];
   actorRole: PlatformRole;
   onClose: () => void;
   onSubmit: (patch: {
@@ -662,6 +748,7 @@ export function EditUserModal({
     primaryCenterId: string | null;
     designation?: string;
     phone?: string;
+    teamLeadUid?: string | null;
     role: PlatformRole;
     status: 'active' | 'disabled';
   }) => Promise<void>;
@@ -672,11 +759,22 @@ export function EditUserModal({
   const [designation, setDesignation] = useState(user.designation ?? '');
   const [phone, setPhone] = useState(user.phone ?? '');
   const [role, setRole] = useState<PlatformRole>(user.role);
+  const [teamLeadUid, setTeamLeadUid] = useState<string>(user.teamLeadUid ?? '');
   const [status, setStatus] = useState<'active' | 'disabled'>(
     user.status === 'disabled' ? 'disabled' : 'active'
   );
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const eligibleTeamLeads = teamLeads.filter((tl) => {
+    if (tl.uid === user.uid || tl.status !== 'active' || tl.role !== 'lead') return false;
+    if (institutionId && tl.institutionId && tl.institutionId !== institutionId) return false;
+    const tlCenters = Array.isArray(tl.centerIds) ? tl.centerIds : [];
+    if (selectedCenterIds.length > 0 && tlCenters.length > 0) {
+      return tlCenters.some((cid) => selectedCenterIds.includes(cid));
+    }
+    return true;
+  });
 
   const toggleCenter = (id: string) => {
     setSelectedCenterIds((prev) =>
@@ -696,6 +794,12 @@ export function EditUserModal({
         primaryCenterId: selectedCenterIds[0] ?? null,
         designation: designation.trim() || undefined,
         phone: phone.trim() || undefined,
+        teamLeadUid:
+          role === 'counselor'
+            ? eligibleTeamLeads.some((tl) => tl.uid === teamLeadUid)
+              ? teamLeadUid
+              : null
+            : null,
         role,
         status,
       });
@@ -766,7 +870,11 @@ export function EditUserModal({
             <select
               value={role}
               disabled={user.isProtectedInitialSuperAdmin || actorRole !== 'super_admin'}
-              onChange={(e) => setRole(e.target.value as PlatformRole)}
+              onChange={(e) => {
+                const nextRole = e.target.value as PlatformRole;
+                setRole(nextRole);
+                if (nextRole !== 'counselor') setTeamLeadUid('');
+              }}
               className="ciq-input w-full"
             >
               <option value="counselor">Counselor</option>
@@ -824,6 +932,31 @@ export function EditUserModal({
             />
           </div>
         </div>
+
+        {role === 'counselor' && (
+          <div className="space-y-1">
+            <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">
+              REPORTING TEAM LEAD
+            </label>
+            <select
+              value={eligibleTeamLeads.some((tl) => tl.uid === teamLeadUid) ? teamLeadUid : ''}
+              onChange={(e) => setTeamLeadUid(e.target.value)}
+              className="ciq-input w-full"
+            >
+              <option value="">Unassigned (No Reporting Team Lead)</option>
+              {eligibleTeamLeads.map((tl) => (
+                <option key={tl.uid} value={tl.uid}>
+                  {tl.displayName} ({tl.centerNames?.join(', ') || tl.centerIds.join(', ')})
+                </option>
+              ))}
+            </select>
+            {eligibleTeamLeads.length === 0 && (
+              <p className="text-[11px] text-[var(--text-muted)]">
+                No active Team Leads are assigned to this user&apos;s center scope yet.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="space-y-1">
           <label className="font-mono text-[11px] font-bold text-[var(--text-secondary)]">

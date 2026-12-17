@@ -1,15 +1,17 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
+  Edit3,
   Loader2,
   PhoneCall,
   Plus,
   RefreshCw,
   Search,
+  Upload,
   UserPlus,
   Users,
   X,
@@ -31,20 +33,37 @@ import {
 import type { PlatformRole } from '../types/admin';
 import type { StaffDirectoryMember } from '../services/workspaceApi';
 import { generateUnifiedFollowupPlan } from '../services/api';
+import {
+  filterCallsForStudent,
+  generateUniqueStudentId,
+  isMismatchedLegacySeedCall,
+} from '../utils/callIsolation';
 import LeadTasksSection from './LeadTasksSection';
+import CsvImportModal from './CsvImportModal';
 
 interface StudentDirectoryViewProps {
   students: StudentProfile[];
   calls: CallRecord[];
+  callsLoading?: boolean;
+  demoToken?: string | null;
   counselors: CounselorProfile[];
   centers?: CenterRecord[];
   activeCenterId?: string;
   tasks?: TaskRecord[];
   staffDirectory?: StaffDirectoryMember[];
+  staffLoading?: boolean;
+  staffError?: string | null;
+  onRetryStaffDirectory?: () => void;
+  useOfflineDemo?: boolean;
   currentUserUid?: string;
   currentUserRole?: PlatformRole;
   canAssignTasks?: boolean;
   canManageTasks?: boolean;
+  canEditStudents?: boolean;
+  canBulkImportStudents?: boolean;
+  onBulkImportedStudents?: (leads: StudentProfile[]) => void;
+  workspaceError?: string | null;
+  onRetryWorkspace?: () => void;
   onCreateTask?: (input: {
     title: string;
     description?: string;
@@ -67,7 +86,26 @@ interface StudentDirectoryViewProps {
   onDeleteTask?: (taskId: string) => Promise<void>;
   selectedStudentId: string;
   onSelectStudent: (studentId: string) => void;
-  onAddStudent: (student: Omit<StudentProfile, 'id'>) => void;
+  onAddStudent: (student: Omit<StudentProfile, 'id'> & { clientLeadId?: string }) => Promise<void>;
+  onUpdateStudent?: (
+    studentId: string,
+    patch: Partial<{
+      profileCategory: 'existing' | 'lead';
+      name: string;
+      parentName: string;
+      phone: string;
+      email: string;
+      preferredCourse: string;
+      centerId: string;
+      assignedCounselorUid: string;
+      assignedCounselor: string;
+      leadStatus: LeadTemperature;
+      preferredLanguage: string;
+      preCallBrief: string;
+      nextFollowUp: string;
+      applicationDeadline: string;
+    }>
+  ) => Promise<void>;
   onStartLiveCallForStudent: (studentId: string) => void;
   onToggleCommitmentStatus: (callId: string, commitmentId: string) => void;
   deepLinkCallId?: string | null;
@@ -89,21 +127,33 @@ function formatDuration(sec: number): string {
 export default function StudentDirectoryView({
   students,
   calls,
+  callsLoading = false,
+  demoToken = null,
   counselors,
   centers,
   activeCenterId,
   tasks = [],
   staffDirectory = [],
+  staffLoading = false,
+  staffError = null,
+  onRetryStaffDirectory,
+  useOfflineDemo = false,
   currentUserUid = '',
   currentUserRole = 'counselor',
   canAssignTasks = false,
   canManageTasks = true,
+  canEditStudents = false,
+  canBulkImportStudents = false,
+  onBulkImportedStudents,
+  workspaceError = null,
+  onRetryWorkspace,
   onCreateTask,
   onUpdateTask,
   onDeleteTask,
   selectedStudentId,
   onSelectStudent,
   onAddStudent,
+  onUpdateStudent,
   onStartLiveCallForStudent,
   onToggleCommitmentStatus,
   deepLinkCallId,
@@ -137,6 +187,7 @@ export default function StudentDirectoryView({
   }, [deepLinkCallId, deepLinkSeq]);
 
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
+  const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [formCategory, setFormCategory] = useState<'lead' | 'existing'>('lead');
   const [formName, setFormName] = useState('');
   const [formParentName, setFormParentName] = useState('');
@@ -144,25 +195,112 @@ export default function StudentDirectoryView({
   const [formEmail, setFormEmail] = useState('');
   const [formCourse, setFormCourse] = useState('');
   const [formCampus, setFormCampus] = useState<Campus>('Pune');
-  const [formCounselor, setFormCounselor] = useState(counselors[0]?.name ?? 'Ananya Sharma');
+  const [formAssigneeUid, setFormAssigneeUid] = useState('');
+  const [assigneeSearch, setAssigneeSearch] = useState('');
   const [formLeadStatus, setFormLeadStatus] = useState<LeadTemperature>('Warm');
   const [formLanguage, setFormLanguage] = useState('English');
   const [formNextFollowUp, setFormNextFollowUp] = useState('Tomorrow, 11:00 AM');
   const [formDeadline, setFormDeadline] = useState('');
   const [formBrief, setFormBrief] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [isAddSaving, setIsAddSaving] = useState(false);
+  const pendingLeadIdRef = useRef<string>(generateUniqueStudentId());
+
+  // Edit / Reassign modal state
+  const [editingStudent, setEditingStudent] = useState<StudentProfile | null>(null);
+  const [editSaving, setEditSaving] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
+
+  const centerNameById = useMemo(() => {
+    const m = new Map<string, string>();
+    for (const c of availableCenters) {
+      m.set(c.id, c.name);
+    }
+    return m;
+  }, [availableCenters]);
+
+  const getEligibleAssignees = useMemo(
+    () => (targetCenterId: string) => {
+      if (useOfflineDemo) {
+        return counselors.map((c) => ({
+          uid: c.name,
+          name: c.name,
+          role: 'counselor' as PlatformRole,
+          centerIds: [campusToCenterId(c.campus)],
+          centerLabels: c.campus,
+        }));
+      }
+      const q = assigneeSearch.trim().toLowerCase();
+      return staffDirectory
+        .filter((m) => {
+          if (m.status !== 'active') return false;
+          const isSelfAdmin =
+            m.uid === currentUserUid &&
+            (currentUserRole === 'super_admin' || currentUserRole === 'admin');
+          if (m.role !== 'counselor' && m.role !== 'lead' && !isSelfAdmin) return false;
+          if (targetCenterId && !isSelfAdmin && !m.centerIds.includes(targetCenterId)) return false;
+          if (currentUserRole === 'lead') {
+            if (m.uid !== currentUserUid && (m.role !== 'counselor' || m.teamLeadUid !== currentUserUid)) {
+              return false;
+            }
+          } else if (currentUserRole === 'counselor' && !canEditStudents && m.uid !== currentUserUid) {
+            return false;
+          }
+          if (q) {
+            const hay = `${m.name} ${m.email} ${m.role === 'lead' ? 'Team Lead' : 'Counselor'}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+          }
+          return true;
+        })
+        .map((m) => ({
+          uid: m.uid,
+          name: m.name,
+          role: m.role,
+          centerIds: m.centerIds,
+          centerLabels: m.centerIds.map((cid) => centerNameById.get(cid) ?? cid).join(', '),
+        }));
+    },
+    [
+      useOfflineDemo,
+      counselors,
+      staffDirectory,
+      assigneeSearch,
+      currentUserRole,
+      currentUserUid,
+      canEditStudents,
+      centerNameById,
+    ]
+  );
+
+  const selectedAddCenterId = useMemo(() => {
+    const matched = availableCenters.find(
+      (c) => c.name.toLowerCase() === formCampus.trim().toLowerCase()
+    );
+    return matched?.id ?? campusToCenterId(formCampus);
+  }, [availableCenters, formCampus]);
+
+  const addModalAssignees = useMemo(
+    () => getEligibleAssignees(selectedAddCenterId),
+    [getEligibleAssignees, selectedAddCenterId]
+  );
 
   const [aiPlanByStudent, setAiPlanByStudent] = useState<Record<string, UnifiedFollowupPlan>>({});
   const [isGeneratingPlan, setIsGeneratingPlan] = useState(false);
   const [planError, setPlanError] = useState<string | null>(null);
+  const briefAbortRef = useRef<AbortController | null>(null);
+  const briefRequestSeqRef = useRef(0);
 
   const callCountByStudent = useMemo(() => {
+    const studentById = new Map(students.map((s) => [s.id, s]));
     const map = new Map<string, number>();
     for (const c of calls) {
+      if (!c.studentId) continue;
+      const owner = studentById.get(c.studentId);
+      if (isMismatchedLegacySeedCall(c, owner)) continue;
       map.set(c.studentId, (map.get(c.studentId) ?? 0) + 1);
     }
     return map;
-  }, [calls]);
+  }, [calls, students]);
 
   const filteredStudents = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -199,15 +337,11 @@ export default function StudentDirectoryView({
   }, [filteredStudents, callCountByStudent]);
 
   const openAddModal = (defaultCategory: 'lead' | 'existing') => {
+    resetForm();
+    pendingLeadIdRef.current = generateUniqueStudentId();
     setFormCategory(defaultCategory);
     setFormError(null);
-    const preferredCenter =
-      (activeCenterId && activeCenterId !== 'all'
-        ? availableCenters.find((c) => c.id === activeCenterId)
-        : undefined) ?? availableCenters[0];
-    if (preferredCenter) {
-      setFormCampus(preferredCenter.name);
-    }
+    setIsAddSaving(false);
     setIsAddModalOpen(true);
   };
 
@@ -217,12 +351,16 @@ export default function StudentDirectoryView({
     setFormPhone('');
     setFormEmail('');
     setFormCourse('');
+    setAssigneeSearch('');
     const defaultCenter =
       (activeCenterId && activeCenterId !== 'all'
         ? availableCenters.find((c) => c.id === activeCenterId)
         : undefined) ?? availableCenters[0];
+    const defaultCenterId = defaultCenter?.id ?? 'ctr_pune';
     setFormCampus(defaultCenter?.name ?? 'Pune');
-    setFormCounselor(counselors[0]?.name ?? 'Ananya Sharma');
+    const centerCandidates = getEligibleAssignees(defaultCenterId);
+    const selfMatch = centerCandidates.find((m) => m.uid === currentUserUid);
+    setFormAssigneeUid(selfMatch?.uid ?? centerCandidates[0]?.uid ?? '');
     setFormLeadStatus('Warm');
     setFormLanguage('English');
     setFormNextFollowUp('Tomorrow, 11:00 AM');
@@ -231,8 +369,9 @@ export default function StudentDirectoryView({
     setFormError(null);
   };
 
-  const handleCreateStudentSubmit = (e: FormEvent) => {
+  const handleCreateStudentSubmit = async (e: FormEvent) => {
     e.preventDefault();
+    if (isAddSaving) return;
     if (!formName.trim() || !formCourse.trim()) {
       setFormError('Student name and preferred course are required.');
       return;
@@ -241,66 +380,213 @@ export default function StudentDirectoryView({
     const matchedCenter = availableCenters.find(
       (c) => c.name.toLowerCase() === formCampus.trim().toLowerCase()
     );
+    const resolvedCenterId = matchedCenter?.id ?? campusToCenterId(formCampus);
+    const effectiveAssignee =
+      addModalAssignees.find((a) => a.uid === formAssigneeUid) ?? addModalAssignees[0];
 
-    onAddStudent({
-      profileCategory: formCategory,
-      name: formName.trim(),
-      parentName: formParentName.trim() || 'Not specified',
-      phone: formPhone.trim() || '+91 —',
-      email: formEmail.trim() || '—',
-      preferredCourse: formCourse.trim(),
-      campus: formCampus,
-      centerId: matchedCenter?.id ?? campusToCenterId(formCampus),
-      assignedCounselor: formCounselor,
-      leadStatus: formLeadStatus,
-      leadRationale:
-        formCategory === 'lead'
-          ? 'Newly added enquiry/lead awaiting initial counseling discovery.'
-          : 'Existing student profile added to admissions workspace.',
-      preferredLanguage: formLanguage.trim() || 'English',
-      studentSentiment: 'Neutral',
-      parentSentiment: formParentName.trim() ? 'Neutral' : 'Not Present',
-      preCallBrief:
-        formBrief.trim() ||
-        `${formCategory === 'lead' ? 'New enquiry' : 'Existing student'} interested in ${formCourse.trim()} at ${formCampus} campus.`,
-      doNotPitch: [],
-      nextFollowUp: formNextFollowUp.trim() || 'Tomorrow, 11:00 AM',
-      ...(formDeadline.trim() ? { applicationDeadline: formDeadline.trim() } : {}),
-      atRiskFlag: false,
-      atRiskReason: '',
-    });
+    if (!useOfflineDemo && !effectiveAssignee && currentUserRole !== 'super_admin' && currentUserRole !== 'admin') {
+      setFormError('Select an active Counselor or Team Lead in this center before saving.');
+      return;
+    }
 
-    resetForm();
-    setIsAddModalOpen(false);
+    setIsAddSaving(true);
+    setFormError(null);
+    try {
+      await onAddStudent({
+        clientLeadId: pendingLeadIdRef.current,
+        profileCategory: formCategory,
+        name: formName.trim(),
+        parentName: formParentName.trim() || 'Not specified',
+        phone: formPhone.trim(),
+        email: formEmail.trim(),
+        preferredCourse: formCourse.trim(),
+        campus: formCampus,
+        centerId: resolvedCenterId,
+        ...(useOfflineDemo || !effectiveAssignee ? {} : { assignedCounselorUid: effectiveAssignee.uid }),
+        assignedCounselor: effectiveAssignee?.name ?? 'Admissions Owner',
+        ...(effectiveAssignee ? { assignedToRole: effectiveAssignee.role } : {}),
+        leadStatus: formLeadStatus,
+        leadRationale: '',
+        preferredLanguage: formLanguage.trim() || 'English',
+        studentSentiment: 'Neutral',
+        parentSentiment: formParentName.trim() ? 'Neutral' : 'Not Present',
+        preCallBrief: formBrief.trim(),
+        doNotPitch: [],
+        nextFollowUp: formNextFollowUp.trim() || 'Tomorrow, 11:00 AM',
+        ...(formDeadline.trim() ? { applicationDeadline: formDeadline.trim() } : {}),
+        atRiskFlag: false,
+        atRiskReason: '',
+      });
+
+      resetForm();
+      setIsAddModalOpen(false);
+    } catch (err) {
+      setFormError(
+        err instanceof Error ? err.message : 'Unable to save student/lead to Firestore. Please retry.'
+      );
+    } finally {
+      setIsAddSaving(false);
+    }
+  };
+
+  const openEditStudentModal = (student: StudentProfile) => {
+    const cid = student.centerId ?? campusToCenterId(student.campus);
+    const cName = centerNameById.get(cid) ?? student.campus;
+    setEditingStudent(student);
+    setFormCategory(student.profileCategory === 'existing' ? 'existing' : 'lead');
+    setFormName(student.name);
+    setFormParentName(student.parentName);
+    setFormPhone(student.phone);
+    setFormEmail(student.email);
+    setFormCourse(student.preferredCourse);
+    setFormCampus(cName);
+    setAssigneeSearch('');
+    setFormAssigneeUid(student.assignedCounselorUid ?? '');
+    setFormLeadStatus(student.leadStatus);
+    setFormLanguage(student.preferredLanguage);
+    setFormNextFollowUp(student.nextFollowUp);
+    setFormDeadline(student.applicationDeadline ?? '');
+    setFormBrief(student.preCallBrief);
+    setEditError(null);
+  };
+
+  const handleEditStudentSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!editingStudent || !onUpdateStudent) return;
+    if (!formName.trim() || !formCourse.trim()) {
+      setEditError('Student name and preferred course are required.');
+      return;
+    }
+
+    const resolvedCenterId = selectedAddCenterId;
+    const selectedMember = addModalAssignees.find((a) => a.uid === formAssigneeUid);
+    const shouldSendAssignee =
+      Boolean(formAssigneeUid.trim()) &&
+      formAssigneeUid.trim() !== (editingStudent.assignedCounselorUid ?? '');
+
+    setEditSaving(true);
+    setEditError(null);
+    try {
+      await onUpdateStudent(editingStudent.id, {
+        profileCategory: formCategory,
+        name: formName.trim(),
+        parentName: formParentName.trim() || 'Not specified',
+        phone: formPhone.trim() || '+91 —',
+        email: formEmail.trim(),
+        preferredCourse: formCourse.trim(),
+        centerId: resolvedCenterId,
+        ...(shouldSendAssignee && selectedMember
+          ? {
+              assignedCounselorUid: selectedMember.uid,
+              assignedCounselor: selectedMember.name,
+            }
+          : {}),
+        leadStatus: formLeadStatus,
+        preferredLanguage: formLanguage.trim() || 'English',
+        preCallBrief: formBrief.trim(),
+        nextFollowUp: formNextFollowUp.trim() || 'Tomorrow, 11:00 AM',
+        applicationDeadline: formDeadline.trim(),
+      });
+      setEditingStudent(null);
+    } catch (err) {
+      setEditError(err instanceof Error ? err.message : 'Failed to update student profile.');
+    } finally {
+      setEditSaving(false);
+    }
   };
 
   const activeStudent =
     students.find((s) => s.id === selectedStudentId) ?? filteredStudents[0] ?? students[0];
 
+  const activeStudentId = activeStudent?.id ?? '';
+
   const studentCalls = useMemo(
-    () =>
-      calls
-        .filter((c) => c.studentId === activeStudent?.id)
-        .sort((a, b) => b.date.localeCompare(a.date)),
+    () => filterCallsForStudent(calls, activeStudent),
     [calls, activeStudent]
   );
 
-  const activePlan = activeStudent ? aiPlanByStudent[activeStudent.id] : undefined;
+  const activePlan =
+    activeStudent && studentCalls.length > 0 ? aiPlanByStudent[activeStudent.id] : undefined;
+
+  // Clear previous student's ephemeral UI state and cancel in-flight brief requests on student switch
+  useEffect(() => {
+    briefAbortRef.current?.abort();
+    briefAbortRef.current = null;
+    briefRequestSeqRef.current += 1;
+    setExpandedCallId(null);
+    setCopiedId(null);
+    setPlanError(null);
+    setIsGeneratingPlan(false);
+  }, [activeStudentId]);
 
   const handleSynthesizeBrief = async () => {
     if (!activeStudent) return;
+    if (studentCalls.length === 0) {
+      setPlanError('Not enough call history to generate a brief.');
+      return;
+    }
+
+    const targetStudentId = activeStudent.id;
+    briefAbortRef.current?.abort();
+    const controller = new AbortController();
+    briefAbortRef.current = controller;
+    const seq = ++briefRequestSeqRef.current;
+
     setIsGeneratingPlan(true);
     setPlanError(null);
     try {
-      const plan = await generateUnifiedFollowupPlan({
-        student: activeStudent,
-        calls: studentCalls,
-      });
-      setAiPlanByStudent((prev) => ({ ...prev, [activeStudent.id]: plan }));
+      let plan: UnifiedFollowupPlan;
+      if (useOfflineDemo) {
+        const latest = studentCalls[0];
+        plan = {
+          thirtySecondBrief:
+            studentCalls.flatMap((c) => c.summaryBullets).slice(0, 3).join(' ') ||
+            `${activeStudent.name} (${activeStudent.preferredCourse})`,
+          priorityTalkingPoints: latest.followupRecommendations.openingTalkingPoints.slice(0, 5),
+          unresolvedBlockers: studentCalls.flatMap((c) => c.pendingQueries).slice(0, 5),
+          doNotPitch: Array.from(
+            new Set([
+              ...(activeStudent.doNotPitch ?? []),
+              ...studentCalls.flatMap((c) => c.followupRecommendations.avoidMentioning),
+            ])
+          ).slice(0, 5),
+          recommendedWindow:
+            latest.followupRecommendations.bestTimeToCall ||
+            activeStudent.nextFollowUp ||
+            'Scheduled follow-up',
+        };
+      } else {
+        plan = await generateUnifiedFollowupPlan(
+          {
+            student: activeStudent,
+            calls: studentCalls,
+            demoToken,
+          },
+          controller.signal
+        );
+      }
+      if (
+        controller.signal.aborted ||
+        briefRequestSeqRef.current !== seq ||
+        activeStudentId !== targetStudentId
+      ) {
+        return;
+      }
+      setAiPlanByStudent((prev) => ({ ...prev, [targetStudentId]: plan }));
     } catch (err) {
-      setPlanError(err instanceof Error ? err.message : 'Unable to generate unified pre-call brief.');
+      if (controller.signal.aborted || (err instanceof DOMException && err.name === 'AbortError')) {
+        return;
+      }
+      if (briefRequestSeqRef.current === seq && activeStudentId === targetStudentId) {
+        setPlanError(err instanceof Error ? err.message : 'Unable to generate unified pre-call brief.');
+      }
     } finally {
-      setIsGeneratingPlan(false);
+      if (briefAbortRef.current === controller) {
+        briefAbortRef.current = null;
+      }
+      if (briefRequestSeqRef.current === seq && activeStudentId === targetStudentId) {
+        setIsGeneratingPlan(false);
+      }
     }
   };
 
@@ -359,6 +645,17 @@ export default function StudentDirectoryView({
               </option>
             ))}
           </select>
+
+          {canBulkImportStudents && (
+            <button
+              type="button"
+              onClick={() => setIsImportModalOpen(true)}
+              className="ciq-btn-secondary w-full sm:w-auto"
+            >
+              <Upload className="w-4 h-4 shrink-0" />
+              Import Students
+            </button>
+          )}
 
           <button
             type="button"
@@ -492,7 +789,17 @@ export default function StudentDirectoryView({
                   <select
                     id="add-stu-campus"
                     value={formCampus}
-                    onChange={(e) => setFormCampus(e.target.value as Campus)}
+                    onChange={(e) => {
+                      const nextCampus = e.target.value as Campus;
+                      setFormCampus(nextCampus);
+                      const nextCid =
+                        availableCenters.find((c) => c.name === nextCampus)?.id ??
+                        campusToCenterId(nextCampus);
+                      const nextList = getEligibleAssignees(nextCid);
+                      if (!nextList.some((a) => a.uid === formAssigneeUid)) {
+                        setFormAssigneeUid(nextList[0]?.uid ?? '');
+                      }
+                    }}
                     className="ciq-select w-full"
                   >
                     {availableCenters.map((c) => (
@@ -504,20 +811,66 @@ export default function StudentDirectoryView({
                 </div>
                 <div>
                   <label htmlFor="add-stu-counselor" className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
-                    Assigned Counselor
+                    Assigned Counselor / Team Lead
                   </label>
-                  <select
-                    id="add-stu-counselor"
-                    value={formCounselor}
-                    onChange={(e) => setFormCounselor(e.target.value)}
-                    className="ciq-select w-full"
-                  >
-                    {counselors.map((c) => (
-                      <option key={c.name} value={c.name}>
-                        {c.name} ({c.campus})
-                      </option>
-                    ))}
-                  </select>
+                  {staffLoading && !useOfflineDemo ? (
+                    <div className="ciq-input w-full flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Loading active center staff...</span>
+                    </div>
+                  ) : staffError && !useOfflineDemo ? (
+                    <div
+                      className="p-2.5 rounded-[8px] border text-[11px] space-y-1.5"
+                      style={{
+                        backgroundColor: 'var(--status-danger-bg)',
+                        borderColor: 'var(--status-danger-border)',
+                        color: 'var(--status-danger-text)',
+                      }}
+                    >
+                      <div>{staffError}</div>
+                      {onRetryStaffDirectory && (
+                        <button
+                          type="button"
+                          onClick={onRetryStaffDirectory}
+                          className="font-mono font-bold underline"
+                        >
+                          Retry Loading Users
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {staffDirectory.length > 4 && (
+                        <input
+                          type="text"
+                          value={assigneeSearch}
+                          onChange={(e) => setAssigneeSearch(e.target.value)}
+                          placeholder="Filter active counselors / leads..."
+                          className="ciq-input w-full !h-8 text-[11px]"
+                        />
+                      )}
+                      <select
+                        id="add-stu-counselor"
+                        value={
+                          addModalAssignees.some((a) => a.uid === formAssigneeUid)
+                            ? formAssigneeUid
+                            : addModalAssignees[0]?.uid ?? ''
+                        }
+                        onChange={(e) => setFormAssigneeUid(e.target.value)}
+                        className="ciq-select w-full"
+                      >
+                        {addModalAssignees.length === 0 ? (
+                          <option value="">No active eligible staff in {formCampus}</option>
+                        ) : (
+                          addModalAssignees.map((c) => (
+                            <option key={c.uid} value={c.uid}>
+                              {c.name} — {c.role === 'lead' ? 'Team Lead' : 'Counselor'} — {c.centerLabels || formCampus}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  )}
                 </div>
                 <div>
                   <label htmlFor="add-stu-temp" className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
@@ -604,14 +957,21 @@ export default function StudentDirectoryView({
               <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-primary)]">
                 <button
                   type="button"
+                  disabled={isAddSaving}
                   onClick={() => setIsAddModalOpen(false)}
                   className="ciq-btn-secondary"
                 >
                   Cancel
                 </button>
-                <button type="submit" className="ciq-btn-primary">
-                  <Plus className="w-3.5 h-3.5" />
-                  Save {formCategory === 'lead' ? 'New Lead' : 'Existing Student'}
+                <button type="submit" disabled={isAddSaving} className="ciq-btn-primary">
+                  {isAddSaving ? (
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Plus className="w-3.5 h-3.5" />
+                  )}
+                  {isAddSaving
+                    ? 'Saving to Firestore...'
+                    : `Save ${formCategory === 'lead' ? 'New Lead' : 'Existing Student'}`}
                 </button>
               </div>
             </form>
@@ -619,7 +979,75 @@ export default function StudentDirectoryView({
         </div>
       )}
 
-      {/* Two Sections: New Enquiry / Leads & Existing Students */}
+      {/* Empty / Error Production State or Two Sections */}
+      {students.length === 0 ? (
+        <div className="ciq-card p-6 sm:p-8 text-center space-y-4">
+          {workspaceError ? (
+            <>
+              <div
+                className="w-11 h-11 rounded-full mx-auto flex items-center justify-center border"
+                style={{
+                  backgroundColor: 'var(--status-danger-bg)',
+                  borderColor: 'var(--status-danger-border)',
+                  color: 'var(--status-danger-text)',
+                }}
+              >
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                  Unable to load students
+                </h2>
+                <p className="text-[13px] text-[var(--text-secondary)]">{workspaceError}</p>
+              </div>
+              {onRetryWorkspace && (
+                <button
+                  type="button"
+                  onClick={onRetryWorkspace}
+                  className="ciq-btn-secondary mx-auto"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Retry Sync
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <div className="w-11 h-11 rounded-full mx-auto flex items-center justify-center bg-[var(--bg-secondary)] border border-[var(--border-primary)] text-[var(--text-secondary)]">
+                <Users className="w-5 h-5" />
+              </div>
+              <div className="space-y-1 max-w-md mx-auto">
+                <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                  No students added yet.
+                </h2>
+                <p className="text-[13px] text-[var(--text-secondary)]">
+                  Add your first student enquiry manually{canBulkImportStudents ? ' or upload a CSV file to import students in bulk' : ''}.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center justify-center gap-2.5 pt-1">
+                <button
+                  type="button"
+                  onClick={() => openAddModal('lead')}
+                  className="ciq-btn-primary"
+                >
+                  <Plus className="w-4 h-4 shrink-0" />
+                  Add Student / Lead
+                </button>
+                {canBulkImportStudents && (
+                  <button
+                    type="button"
+                    onClick={() => setIsImportModalOpen(true)}
+                    className="ciq-btn-secondary"
+                  >
+                    <Upload className="w-4 h-4 shrink-0" />
+                    Import Students
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+      ) : (
       <div className="space-y-6">
         {(
           [
@@ -752,45 +1180,94 @@ export default function StudentDirectoryView({
           );
         })}
       </div>
+      )}
 
       {/* Selected Student Dossier */}
       {activeStudent && (
         <section className="ciq-card overflow-hidden">
-          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
-            <div className="min-w-0">
-              <div className="flex flex-wrap items-baseline gap-2.5">
-                <h2 className="font-mono text-[18px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
+          <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col xl:flex-row xl:items-start xl:justify-between gap-4">
+            <div className="min-w-0 flex-1 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="font-mono text-[18px] font-bold text-[var(--text-primary)] leading-snug [overflow-wrap:anywhere]">
                   {activeStudent.name}
                 </h2>
-                <span className="text-[13px] text-[var(--text-secondary)] [overflow-wrap:anywhere]">
-                  {activeStudent.preferredCourse} · {activeStudent.campus} · Assigned to {activeStudent.assignedCounselor}
+                <span
+                  className="font-mono text-[10px] font-bold uppercase px-2 py-0.5 rounded border shrink-0"
+                  style={getStatusStyle(activeStudent.leadStatus)}
+                >
+                  {activeStudent.leadStatus}
                 </span>
               </div>
-              <p className="font-mono text-[11px] text-[var(--text-muted)] mt-1 tabular-nums [overflow-wrap:anywhere]">
-                {activeStudent.phone} · {activeStudent.email} · Preferred language: {activeStudent.preferredLanguage}
+              <div className="text-[13px] text-[var(--text-secondary)] flex flex-wrap items-center gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
+                {(() => {
+                  const matchedMember = activeStudent.assignedCounselorUid
+                    ? staffDirectory.find((m) => m.uid === activeStudent.assignedCounselorUid)
+                    : staffDirectory.find((m) => m.name === activeStudent.assignedCounselor);
+                  const roleLabel =
+                    matchedMember?.role === 'lead' || activeStudent.assignedToRole === 'lead'
+                      ? 'Team Lead'
+                      : 'Counselor';
+                  const isInactive =
+                    Boolean(activeStudent.assignedCounselorUid) &&
+                    staffDirectory.length > 0 &&
+                    !matchedMember;
+                  return (
+                    <>
+                      <span>{activeStudent.preferredCourse}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{activeStudent.campus}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        Assigned to{' '}
+                        <strong className="text-[var(--text-primary)]">
+                          {matchedMember?.name ?? activeStudent.assignedCounselor}
+                        </strong>{' '}
+                        ({roleLabel})
+                        {isInactive ? ' · Inactive user' : ''}
+                      </span>
+                    </>
+                  );
+                })()}
+              </div>
+              <p className="font-mono text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-x-2 gap-y-0.5 [overflow-wrap:anywhere]">
+                <span>{activeStudent.phone}</span>
+                <span aria-hidden="true">·</span>
+                <span>{activeStudent.email || 'No email'}</span>
+                <span aria-hidden="true">·</span>
+                <span>Preferred language: {activeStudent.preferredLanguage}</span>
               </p>
             </div>
-            <div className="w-full lg:w-auto flex flex-wrap items-center gap-2.5">
+            <div className="w-full xl:w-auto xl:shrink-0 grid grid-cols-1 sm:grid-cols-3 xl:flex xl:flex-wrap xl:items-center xl:justify-end gap-2">
+              {onUpdateStudent && currentUserRole !== 'viewer' && (
+                <button
+                  type="button"
+                  onClick={() => openEditStudentModal(activeStudent)}
+                  className="ciq-btn-secondary !min-h-[36px] whitespace-nowrap justify-center"
+                >
+                  <Edit3 className="w-4 h-4 shrink-0" />
+                  <span>Edit / Reassign</span>
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleSynthesizeBrief}
                 disabled={isGeneratingPlan}
-                className="ciq-btn-secondary flex-1 sm:flex-initial"
+                className="ciq-btn-secondary !min-h-[36px] whitespace-nowrap justify-center"
               >
                 {isGeneratingPlan ? (
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
                 ) : (
                   <RefreshCw className="w-4 h-4 shrink-0" />
                 )}
-                {isGeneratingPlan ? 'Synthesizing...' : 'Refresh Multi-Call Brief'}
+                <span>{isGeneratingPlan ? 'Synthesizing...' : 'Refresh Multi-Call Brief'}</span>
               </button>
               <button
                 type="button"
                 onClick={() => onStartLiveCallForStudent(activeStudent.id)}
-                className="ciq-btn-primary flex-1 sm:flex-initial"
+                className="ciq-btn-primary !min-h-[36px] whitespace-nowrap justify-center"
               >
                 <PhoneCall className="w-4 h-4 shrink-0" />
-                Open in Live Co-Pilot
+                <span>Open in Live Co-Pilot</span>
               </button>
             </div>
           </div>
@@ -831,9 +1308,18 @@ export default function StudentDirectoryView({
               <div className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                 30-Second Pre-Call Context {activePlan ? '· Synthesized across call history' : ''}
               </div>
-              <p className="text-[14px] text-[var(--text-primary)] leading-relaxed">
-                {activePlan ? activePlan.thirtySecondBrief : activeStudent.preCallBrief}
-              </p>
+              {(() => {
+                const contextText = (
+                  activePlan ? activePlan.thirtySecondBrief : activeStudent.preCallBrief
+                ).trim();
+                return contextText ? (
+                  <p className="text-[14px] text-[var(--text-primary)] leading-relaxed">{contextText}</p>
+                ) : (
+                  <p className="text-[13px] text-[var(--text-muted)] italic">
+                    No previous interaction data available.
+                  </p>
+                );
+              })()}
               <div className="text-[13px] text-[var(--text-secondary)] pt-1">
                 <span className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                   Lead Temperature:
@@ -841,30 +1327,44 @@ export default function StudentDirectoryView({
                 <span className="font-mono font-bold" style={getStatusStyle(activeStudent.leadStatus)}>
                   {activeStudent.leadStatus}
                 </span>{' '}
-                — {activeStudent.leadRationale}
+                — {activeStudent.leadRationale.trim() || 'No remarks added yet.'}
               </div>
+              {studentCalls.length === 0 && (
+                <p className="text-[12px] text-[var(--text-muted)]">
+                  Multi-Call Brief: Not enough call history to generate a brief.
+                </p>
+              )}
             </div>
 
             <div className="lg:col-span-5 space-y-2.5 lg:border-l lg:border-[var(--border-primary)] lg:pl-6 min-w-0">
               <div className="font-mono text-[12px] font-bold text-[var(--text-primary)]">
                 Next Call Talking Points {activePlan ? `· ${activePlan.recommendedWindow}` : ''}
               </div>
-              <ol className="space-y-1.5 text-[13px] text-[var(--text-primary)]">
-                {(
+              {(() => {
+                const talkingPoints =
                   activePlan?.priorityTalkingPoints ??
-                  studentCalls[0]?.followupRecommendations.openingTalkingPoints ?? [
-                    'Confirm course fit and scholarship eligibility.',
-                    'Address parent budget or campus logistics questions.',
-                  ]
-                ).map((pt, idx) => (
-                  <li key={idx} className="flex items-baseline gap-2">
-                    <span className="font-mono text-[11px] text-[var(--text-secondary)] font-bold">
-                      0{idx + 1}.
-                    </span>
-                    <span>{pt}</span>
-                  </li>
-                ))}
-              </ol>
+                  studentCalls[0]?.followupRecommendations.openingTalkingPoints ??
+                  [];
+                if (talkingPoints.length === 0) {
+                  return (
+                    <p className="text-[13px] text-[var(--text-muted)]">
+                      No talking points available yet. Complete a counseling call or analyze a recording to generate verified talking points.
+                    </p>
+                  );
+                }
+                return (
+                  <ol className="space-y-1.5 text-[13px] text-[var(--text-primary)]">
+                    {talkingPoints.map((pt, idx) => (
+                      <li key={idx} className="flex items-baseline gap-2">
+                        <span className="font-mono text-[11px] text-[var(--text-secondary)] font-bold">
+                          0{idx + 1}.
+                        </span>
+                        <span>{pt}</span>
+                      </li>
+                    ))}
+                  </ol>
+                );
+              })()}
               {(activePlan?.doNotPitch ?? activeStudent.doNotPitch).length > 0 && (
                 <div
                   className="pt-2 border-t border-[var(--border-primary)] text-[13px]"
@@ -904,13 +1404,18 @@ export default function StudentDirectoryView({
               </span>
             </div>
 
-            {studentCalls.length === 0 ? (
-              <div className="py-10 text-center border border-dashed border-[var(--border-primary)] rounded-[8px]">
+            {callsLoading && studentCalls.length === 0 ? (
+              <div className="py-10 text-center border border-dashed border-[var(--border-primary)] rounded-[8px] flex items-center justify-center gap-2 text-[13px] text-[var(--text-secondary)]">
+                <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                <span>Loading call history for {activeStudent.name}...</span>
+              </div>
+            ) : studentCalls.length === 0 ? (
+              <div className="py-10 text-center border border-dashed border-[var(--border-primary)] rounded-[8px] space-y-1">
                 <p className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
-                  No calls logged for {activeStudent.name} yet
+                  No previous calls recorded for this student.
                 </p>
-                <p className="text-[13px] text-[var(--text-secondary)] mt-1">
-                  Start a Live Co-Pilot session or upload a past recording to populate structured remarks.
+                <p className="text-[13px] text-[var(--text-secondary)]">
+                  No remarks added yet. Start a Live Co-Pilot session or upload a recording for {activeStudent.name}.
                 </p>
               </div>
             ) : (
@@ -967,14 +1472,18 @@ export default function StudentDirectoryView({
                         </div>
                       </div>
 
-                      <ul className="space-y-1 text-[14px] text-[var(--text-primary)]">
-                        {call.summaryBullets.map((b, i) => (
-                          <li key={i} className="flex items-baseline gap-2">
-                            <span className="text-[var(--text-muted)]">·</span>
-                            <span>{b}</span>
-                          </li>
-                        ))}
-                      </ul>
+                      {call.summaryBullets.length > 0 ? (
+                        <ul className="space-y-1 text-[14px] text-[var(--text-primary)]">
+                          {call.summaryBullets.map((b, i) => (
+                            <li key={i} className="flex items-baseline gap-2">
+                              <span className="text-[var(--text-muted)]">·</span>
+                              <span>{b}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      ) : (
+                        <p className="text-[13px] text-[var(--text-muted)]">No remarks added yet.</p>
+                      )}
 
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-3 border-t border-[var(--border-primary)]">
                         <div className="space-y-1.5">
@@ -1046,21 +1555,27 @@ export default function StudentDirectoryView({
                           <div className="font-mono text-[12px] font-bold text-[var(--text-secondary)]">
                             Concerns &amp; Pending Queries
                           </div>
-                          {call.concernsAndObjections.map((ob, idx) => (
-                            <div key={idx} className="text-[13px] text-[var(--text-secondary)]">
-                              <span className="font-medium text-[var(--text-primary)]">{ob.topic}:</span>{' '}
-                              {ob.detail}
-                            </div>
-                          ))}
-                          {call.pendingQueries.map((pq, idx) => (
-                            <div
-                              key={`pq-${idx}`}
-                              className="text-[13px]"
-                              style={{ color: 'var(--status-warning-text)' }}
-                            >
-                              Pending query: {pq}
-                            </div>
-                          ))}
+                          {call.concernsAndObjections.length === 0 && call.pendingQueries.length === 0 ? (
+                            <p className="text-[12px] text-[var(--text-muted)]">No remarks added yet.</p>
+                          ) : (
+                            <>
+                              {call.concernsAndObjections.map((ob, idx) => (
+                                <div key={idx} className="text-[13px] text-[var(--text-secondary)]">
+                                  <span className="font-medium text-[var(--text-primary)]">{ob.topic}:</span>{' '}
+                                  {ob.detail}
+                                </div>
+                              ))}
+                              {call.pendingQueries.map((pq, idx) => (
+                                <div
+                                  key={`pq-${idx}`}
+                                  className="text-[13px]"
+                                  style={{ color: 'var(--status-warning-text)' }}
+                                >
+                                  Pending query: {pq}
+                                </div>
+                              ))}
+                            </>
+                          )}
                         </div>
                       </div>
 
@@ -1082,6 +1597,261 @@ export default function StudentDirectoryView({
           </div>
         </section>
       )}
+
+      {/* Edit / Reassign Student or Lead Modal */}
+      {editingStudent && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-[2px] flex items-center justify-center p-4">
+          <div className="ciq-card-elevated w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+            <div className="px-6 py-4 border-b border-[var(--border-primary)] flex items-center justify-between gap-3">
+              <div>
+                <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
+                  Edit Student / Reassign Lead
+                </h2>
+                <p className="text-[12px] text-[var(--text-secondary)]">
+                  Update details or reassign to an active Counselor / Team Lead in this center.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingStudent(null)}
+                className="ciq-btn-ghost !min-h-[32px] !px-2"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={(e) => void handleEditStudentSubmit(e)} className="p-4 sm:p-6 space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Student Full Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formName}
+                    onChange={(e) => setFormName(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Parent / Guardian Name
+                  </label>
+                  <input
+                    type="text"
+                    value={formParentName}
+                    onChange={(e) => setFormParentName(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Phone Number
+                  </label>
+                  <input
+                    type="tel"
+                    value={formPhone}
+                    onChange={(e) => setFormPhone(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Email Address
+                  </label>
+                  <input
+                    type="text"
+                    value={formEmail}
+                    onChange={(e) => setFormEmail(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Preferred Course *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={formCourse}
+                    onChange={(e) => setFormCourse(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Campus / Center
+                  </label>
+                  <select
+                    value={formCampus}
+                    onChange={(e) => setFormCampus(e.target.value as Campus)}
+                    className="ciq-select w-full"
+                  >
+                    {availableCenters.map((c) => (
+                      <option key={c.id} value={c.name}>
+                        {c.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Assigned Counselor / Team Lead
+                  </label>
+                  {staffLoading && !useOfflineDemo ? (
+                    <div className="ciq-input w-full flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      <span>Loading active center staff...</span>
+                    </div>
+                  ) : staffError && !useOfflineDemo ? (
+                    <div
+                      className="p-2.5 rounded-[8px] border text-[11px] space-y-1.5"
+                      style={{
+                        backgroundColor: 'var(--status-danger-bg)',
+                        borderColor: 'var(--status-danger-border)',
+                        color: 'var(--status-danger-text)',
+                      }}
+                    >
+                      <div>{staffError}</div>
+                      {onRetryStaffDirectory && (
+                        <button type="button" onClick={onRetryStaffDirectory} className="font-mono font-bold underline">
+                          Retry Loading Users
+                        </button>
+                      )}
+                    </div>
+                  ) : (
+                    <div className="space-y-1.5">
+                      {staffDirectory.length > 4 && (
+                        <input
+                          type="text"
+                          value={assigneeSearch}
+                          onChange={(e) => setAssigneeSearch(e.target.value)}
+                          placeholder="Search active staff by name, role..."
+                          className="ciq-input w-full !h-8 text-[11px]"
+                        />
+                      )}
+                      <select
+                        value={formAssigneeUid}
+                        disabled={currentUserRole === 'counselor' && !canEditStudents}
+                        onChange={(e) => setFormAssigneeUid(e.target.value)}
+                        className="ciq-select w-full"
+                      >
+                        {editingStudent.assignedCounselorUid &&
+                          !addModalAssignees.some((a) => a.uid === editingStudent.assignedCounselorUid) && (
+                            <option value={editingStudent.assignedCounselorUid}>
+                              {editingStudent.assignedCounselor} (Current — inactive or outside filter)
+                            </option>
+                          )}
+                        {addModalAssignees.length === 0 ? (
+                          <option value="">No active staff available in {formCampus}</option>
+                        ) : (
+                          addModalAssignees.map((c) => (
+                            <option key={c.uid} value={c.uid}>
+                              {c.name} — {c.role === 'lead' ? 'Team Lead' : 'Counselor'} — {c.centerLabels || formCampus}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  )}
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Lead Temperature
+                  </label>
+                  <select
+                    value={formLeadStatus}
+                    onChange={(e) => setFormLeadStatus(e.target.value as LeadTemperature)}
+                    className="ciq-select w-full"
+                  >
+                    <option value="Hot">Hot</option>
+                    <option value="Warm">Warm</option>
+                    <option value="Cold">Cold</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Next Follow-Up
+                  </label>
+                  <input
+                    type="text"
+                    value={formNextFollowUp}
+                    onChange={(e) => setFormNextFollowUp(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Application Deadline (Optional)
+                  </label>
+                  <input
+                    type="date"
+                    value={formDeadline}
+                    onChange={(e) => setFormDeadline(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Preferred Language
+                  </label>
+                  <input
+                    type="text"
+                    value={formLanguage}
+                    onChange={(e) => setFormLanguage(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+              </div>
+
+              {editError && (
+                <div
+                  className="px-3 py-2 rounded-[8px] border text-[12px]"
+                  style={{
+                    backgroundColor: 'var(--status-danger-bg)',
+                    borderColor: 'var(--status-danger-border)',
+                    color: 'var(--status-danger-text)',
+                  }}
+                >
+                  {editError}
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-2 pt-3 border-t border-[var(--border-primary)]">
+                <button
+                  type="button"
+                  disabled={editSaving}
+                  onClick={() => setEditingStudent(null)}
+                  className="ciq-btn-secondary"
+                >
+                  Cancel
+                </button>
+                <button type="submit" disabled={editSaving} className="ciq-btn-primary">
+                  {editSaving && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                  Save Changes
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      <CsvImportModal
+        isOpen={isImportModalOpen}
+        onClose={() => setIsImportModalOpen(false)}
+        centers={availableCenters.map((c) => ({
+          id: c.id,
+          name: c.name,
+          status: 'status' in c ? c.status : 'active',
+        }))}
+        activeCenterId={activeCenterId}
+        isDemoOrOffline={Boolean(demoToken) || useOfflineDemo}
+        onImported={(imported) => {
+          onBulkImportedStudents?.(imported);
+        }}
+      />
     </div>
   );
 }

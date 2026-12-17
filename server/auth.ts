@@ -2,6 +2,7 @@ import { cert, getApps, initializeApp, type App } from 'firebase-admin/app';
 import { getAuth, type DecodedIdToken } from 'firebase-admin/auth';
 import { getFirestore } from 'firebase-admin/firestore';
 import type { NextFunction, Request, Response } from 'express';
+import { TtlCache } from './cache.js';
 import {
   ALL_PERMISSIONS,
   DEFAULT_CENTER_IDS,
@@ -27,6 +28,7 @@ export interface AuthenticatedUser {
   mustChangePassword: boolean;
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
+  legacySynced?: boolean;
 }
 
 declare global {
@@ -40,6 +42,69 @@ declare global {
 
 let adminApp: App | null = null;
 let hasAdminCredential = false;
+let firestoreConfigured = false;
+
+const USER_DOC_CACHE_TTL_MS = 30_000;
+const MAX_USER_DOC_CACHE = 500;
+const userDocCache = new TtlCache<TrustedUserRecord | null>(USER_DOC_CACHE_TTL_MS, MAX_USER_DOC_CACHE);
+
+export function invalidateAuthUserCache(uid?: string): void {
+  userDocCache.invalidate(uid);
+}
+
+export function isTransientFirestoreError(err: unknown): boolean {
+  const code = String((err as { code?: unknown })?.code ?? '');
+  const msg = err instanceof Error ? err.message : String(err);
+  const lower = msg.toLowerCase();
+  return (
+    code === '8' ||
+    code === '4' ||
+    code === '14' ||
+    code === 'RESOURCE_EXHAUSTED' ||
+    code === 'DEADLINE_EXCEEDED' ||
+    code === 'UNAVAILABLE' ||
+    lower.includes('resource_exhausted') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('firestore_timeout') ||
+    lower.includes('deadline_exceeded') ||
+    lower.includes('total timeout of api')
+  );
+}
+
+export function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  return new Promise<T>((resolve, reject) => {
+    timer = setTimeout(() => {
+      const err = new Error(`FIRESTORE_TIMEOUT: ${label} exceeded ${timeoutMs}ms`);
+      (err as { code?: string }).code = 'DEADLINE_EXCEEDED';
+      reject(err);
+    }, timeoutMs);
+
+    promise.then(
+      (val) => {
+        if (timer) clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        if (timer) clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+export function getSafeFirestore(app: App = getFirebaseAdminApp()) {
+  const db = getFirestore(app);
+  if (!firestoreConfigured) {
+    firestoreConfigured = true;
+    try {
+      db.settings({ ignoreUndefinedProperties: true });
+    } catch {
+      // Firestore settings may already be locked if initialized elsewhere
+    }
+  }
+  return db;
+}
 
 function parseListEnv(raw: string | undefined): string[] {
   return (raw ?? '')
@@ -86,6 +151,9 @@ export function getFirebaseAdminApp(): App {
   if (serviceAccountJson) {
     try {
       const parsed = JSON.parse(serviceAccountJson);
+      if (typeof parsed?.private_key === 'string') {
+        parsed.private_key = parsed.private_key.replace(/\\n/g, '\n');
+      }
       adminApp = initializeApp({
         credential: cert(parsed),
         projectId: parsed.project_id || projectId,
@@ -118,6 +186,7 @@ interface TrustedUserRecord {
   status?: unknown;
   isProtectedInitialSuperAdmin?: unknown;
   displayName?: unknown;
+  legacySyncedAt?: unknown;
 }
 
 function normalizeCenterIdArray(raw: unknown): string[] {
@@ -260,7 +329,11 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
   try {
     const app = getFirebaseAdminApp();
-    const decoded = await getAuth(app).verifyIdToken(token, hasAdminCredential);
+    const decoded = await withTimeout(
+      getAuth(app).verifyIdToken(token, hasAdminCredential),
+      8000,
+      'verifyIdToken'
+    );
 
     if (decoded.disabled === true) {
       res.status(403).json({
@@ -274,17 +347,21 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
     let dbRecord: TrustedUserRecord | null = null;
     if (hasAdminCredential) {
       try {
-        const snap = await getFirestore(app).doc(`users/${decoded.uid}`).get();
-        if (snap.exists) {
-          dbRecord = snap.data() as TrustedUserRecord;
-          if (dbRecord.status === 'disabled') {
-            res.status(403).json({
-              error: 'This account has been disabled by an administrator.',
-              code: 'ACCOUNT_DISABLED',
-              requestId: req.requestId,
-            });
-            return;
-          }
+        dbRecord = await userDocCache.getOrLoad(decoded.uid, async () => {
+          const snap = await withTimeout(
+            getSafeFirestore(app).doc(`users/${decoded.uid}`).get(),
+            5000,
+            `requireAuth.userDoc(${decoded.uid})`
+          );
+          return snap.exists ? (snap.data() as TrustedUserRecord) : null;
+        });
+        if (dbRecord?.status === 'disabled') {
+          res.status(403).json({
+            error: 'This account has been disabled by an administrator.',
+            code: 'ACCOUNT_DISABLED',
+            requestId: req.requestId,
+          });
+          return;
         }
       } catch (dbErr) {
         console.warn(
@@ -352,6 +429,7 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
       mustChangePassword,
       authTime: typeof decoded.auth_time === 'number' ? decoded.auth_time : 0,
       isProtectedInitialSuperAdmin: dbRecord?.isProtectedInitialSuperAdmin === true,
+      legacySynced: Boolean(dbRecord?.legacySyncedAt),
     };
 
     next();

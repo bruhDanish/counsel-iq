@@ -1,5 +1,16 @@
-import { useMemo, useState } from 'react';
-import { AlertTriangle, Check, Clock, ArrowUpRight, ListTodo, CheckCircle2 } from 'lucide-react';
+import { useMemo, useState, type FormEvent } from 'react';
+import {
+  AlertTriangle,
+  ArrowUpRight,
+  Check,
+  CheckCircle2,
+  Clock,
+  ListTodo,
+  Loader2,
+  Plus,
+  Users,
+  X,
+} from 'lucide-react';
 import {
   campusToCenterId,
   type CallRecord,
@@ -10,6 +21,7 @@ import {
   type TaskRecord,
   type TaskStatus,
 } from '../types';
+import type { PlatformRole } from '../types/admin';
 import type { StaffDirectoryMember } from '../services/workspaceApi';
 import { computeUserInitials } from '../utils/userIdentity';
 
@@ -20,10 +32,24 @@ interface SuccessRadarViewProps {
   centers?: CenterRecord[];
   tasks?: TaskRecord[];
   staffDirectory?: StaffDirectoryMember[];
+  staffLoading?: boolean;
+  staffError?: string | null;
+  useOfflineDemo?: boolean;
   activeCenterId?: string;
   currentUserUid?: string;
+  currentUserRole?: PlatformRole;
   canAssignTasks?: boolean;
   canManageTasks?: boolean;
+  onCreateTask?: (input: {
+    title: string;
+    description?: string;
+    studentId: string;
+    centerId?: string;
+    assignedToUid: string;
+    priority: TaskPriority;
+    dueDate: string;
+    dueTime?: string;
+  }) => Promise<void>;
   onUpdateTask?: (
     taskId: string,
     patch: {
@@ -43,10 +69,15 @@ export default function SuccessRadarView({
   centers = [],
   tasks = [],
   staffDirectory = [],
+  staffLoading = false,
+  staffError = null,
+  useOfflineDemo = false,
   activeCenterId,
   currentUserUid = '',
+  currentUserRole = 'counselor',
   canAssignTasks = false,
   canManageTasks = true,
+  onCreateTask,
   onUpdateTask,
   onToggleCommitmentStatus,
   onOpenStudentDossier,
@@ -57,11 +88,118 @@ export default function SuccessRadarView({
   const [taskStatusFilter, setTaskStatusFilter] = useState<'all' | TaskStatus>('all');
   const [taskDueFilter, setTaskDueFilter] = useState<string>('');
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [showCreateTaskForm, setShowCreateTaskForm] = useState(false);
+  const [newTaskTitle, setNewTaskTitle] = useState('');
+  const [newTaskDescription, setNewTaskDescription] = useState('');
+  const [newTaskStudentId, setNewTaskStudentId] = useState('');
+  const [newTaskAssigneeUid, setNewTaskAssigneeUid] = useState('');
+  const [newTaskPriority, setNewTaskPriority] = useState<TaskPriority>('medium');
+  const [newTaskDueDate, setNewTaskDueDate] = useState(() =>
+    new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+  );
+  const [newTaskDueTime, setNewTaskDueTime] = useState('11:00');
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [taskFormError, setTaskFormError] = useState<string | null>(null);
 
   const scopedStudents = useMemo(() => {
     if (!activeCenterId || activeCenterId === 'all') return students;
     return students.filter((s) => (s.centerId || campusToCenterId(s.campus)) === activeCenterId);
   }, [students, activeCenterId]);
+
+  const myTeamCounselors = useMemo(() => {
+    const active = staffDirectory.filter((m) => m.status === 'active');
+    if (currentUserRole === 'lead') {
+      return active.filter((m) => m.role === 'counselor' && m.teamLeadUid === currentUserUid);
+    }
+    return active.filter((m) => m.role === 'counselor' || m.role === 'lead');
+  }, [staffDirectory, currentUserRole, currentUserUid]);
+
+  const selectedTaskStudent = useMemo(
+    () =>
+      scopedStudents.find((s) => s.id === newTaskStudentId) ?? scopedStudents[0] ?? null,
+    [scopedStudents, newTaskStudentId]
+  );
+
+  const selectedStudentCenterId = selectedTaskStudent
+    ? selectedTaskStudent.centerId || campusToCenterId(selectedTaskStudent.campus)
+    : '';
+
+  const eligibleTaskAssignees = useMemo(() => {
+    if (currentUserRole === 'lead') {
+      return myTeamCounselors.filter(
+        (m) => !selectedStudentCenterId || m.centerIds.includes(selectedStudentCenterId)
+      );
+    }
+    return staffDirectory.filter(
+      (m) =>
+        m.status === 'active' &&
+        (m.role === 'counselor' || m.role === 'lead') &&
+        (!selectedStudentCenterId || m.centerIds.includes(selectedStudentCenterId))
+    );
+  }, [currentUserRole, myTeamCounselors, staffDirectory, selectedStudentCenterId]);
+
+  const taskStats = useMemo(() => {
+    const base = tasks.filter((t) =>
+      !activeCenterId || activeCenterId === 'all' ? true : t.centerId === activeCenterId
+    );
+    const todayIso = new Date().toISOString().slice(0, 10);
+    const threeDaysIso = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+    return {
+      total: base.length,
+      pending: base.filter((t) => t.status === 'pending' || t.status === 'in_progress').length,
+      completed: base.filter((t) => t.status === 'completed').length,
+      overdue: base.filter((t) => t.status === 'overdue').length,
+      upcomingSoon: base.filter(
+        (t) =>
+          t.status !== 'completed' &&
+          t.status !== 'overdue' &&
+          t.dueDate >= todayIso &&
+          t.dueDate <= threeDaysIso
+      ).length,
+    };
+  }, [tasks, activeCenterId]);
+
+  const handleCreateRadarTask = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onCreateTask || !selectedTaskStudent) return;
+    const targetUid =
+      (newTaskAssigneeUid && eligibleTaskAssignees.some((m) => m.uid === newTaskAssigneeUid)
+        ? newTaskAssigneeUid
+        : eligibleTaskAssignees[0]?.uid) ?? '';
+    if (!newTaskTitle.trim() || !newTaskDueDate.trim()) {
+      setTaskFormError('Task title and due date are required.');
+      return;
+    }
+    if (!targetUid) {
+      setTaskFormError(
+        currentUserRole === 'lead'
+          ? 'No reporting counselors belong to your team for this lead’s center.'
+          : 'Select an eligible active counselor.'
+      );
+      return;
+    }
+    setCreatingTask(true);
+    setTaskFormError(null);
+    try {
+      await onCreateTask({
+        title: newTaskTitle.trim(),
+        description: newTaskDescription.trim() || undefined,
+        studentId: selectedTaskStudent.id,
+        centerId: selectedStudentCenterId || undefined,
+        assignedToUid: targetUid,
+        priority: newTaskPriority,
+        dueDate: newTaskDueDate.trim(),
+        dueTime: newTaskDueTime.trim() || undefined,
+      });
+      setNewTaskTitle('');
+      setNewTaskDescription('');
+      setShowCreateTaskForm(false);
+    } catch (err) {
+      setTaskFormError(err instanceof Error ? err.message : 'Unable to create task.');
+    } finally {
+      setCreatingTask(false);
+    }
+  };
 
   const scopedCalls = useMemo(() => {
     if (!activeCenterId || activeCenterId === 'all') return calls;
@@ -131,19 +269,37 @@ export default function SuccessRadarView({
   );
 
   const counselorStats = useMemo(() => {
-    const knownNames = new Set(counselors.map((c) => c.name));
+    const baseProfiles: CounselorProfile[] = useOfflineDemo
+      ? counselors
+      : staffDirectory
+          .filter((m) => m.status === 'active' && (m.role === 'counselor' || m.role === 'lead'))
+          .map((m) => {
+            const firstCenterId = m.centerIds[0];
+            const centerName =
+              centers.find((c) => c.id === firstCenterId)?.name ?? 'Center';
+            return {
+              name: m.name,
+              initials: computeUserInitials(m.name),
+              role: m.role === 'lead' ? 'Team Lead' : 'Admissions Counselor',
+              campus: centerName,
+              avatarBg:
+                'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
+            };
+          });
+
+    const knownNames = new Set(baseProfiles.map((c) => c.name));
     const extraNames = Array.from(
       new Set(scopedCalls.map((c) => c.counselorName).filter((n) => n && !knownNames.has(n)))
     );
     const allProfiles: CounselorProfile[] = [
-      ...counselors,
+      ...baseProfiles,
       ...extraNames.map((name) => {
         const matchingCall = scopedCalls.find((c) => c.counselorName === name);
         return {
           name,
           initials: computeUserInitials(name),
           role: 'Admissions Counselor',
-          campus: matchingCall?.campus ?? 'Pune',
+          campus: matchingCall?.campus ?? 'Center',
           avatarBg:
             'bg-[var(--bg-secondary)] text-[var(--text-primary)] border border-[var(--border-primary)]',
         };
@@ -180,7 +336,7 @@ export default function SuccessRadarView({
         overdueCount,
       };
     });
-  }, [counselors, scopedCalls]);
+  }, [useOfflineDemo, counselors, staffDirectory, centers, scopedCalls]);
 
   const overdueTotal = openCommitments.filter((i) => i.status === 'Overdue').length;
 
@@ -466,6 +622,72 @@ export default function SuccessRadarView({
         </div>
       </section>
 
+      {/* Team Lead / Task Delegation Summary Strip */}
+      {(currentUserRole === 'lead' || tasks.length > 0 || canAssignTasks) && (
+        <section className="ciq-card p-4 sm:p-5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
+              <h2 className="font-mono text-[14px] font-bold text-[var(--text-primary)]">
+                {currentUserRole === 'lead' ? 'Team Lead Overview & Task SLA' : 'Task Delegation Overview'}
+              </h2>
+            </div>
+            {currentUserRole === 'lead' && (
+              <span className="font-mono text-[11px] text-[var(--text-secondary)]">
+                {myTeamCounselors.length} Reporting{' '}
+                {myTeamCounselors.length === 1 ? 'Counselor' : 'Counselors'}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs">
+            {currentUserRole === 'lead' && (
+              <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+                <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">My Counselors</div>
+                <div className="font-mono text-lg font-bold text-[var(--text-primary)] mt-0.5">
+                  {myTeamCounselors.length}
+                </div>
+              </div>
+            )}
+            <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">Total Tasks</div>
+              <div className="font-mono text-lg font-bold text-[var(--text-primary)] mt-0.5">
+                {taskStats.total}
+              </div>
+            </div>
+            <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">Pending / Active</div>
+              <div className="font-mono text-lg font-bold text-[var(--text-primary)] mt-0.5">
+                {taskStats.pending}
+              </div>
+            </div>
+            <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">Completed</div>
+              <div
+                className="font-mono text-lg font-bold mt-0.5"
+                style={{ color: 'var(--status-success-text)' }}
+              >
+                {taskStats.completed}
+              </div>
+            </div>
+            <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">Overdue</div>
+              <div
+                className="font-mono text-lg font-bold mt-0.5"
+                style={{ color: taskStats.overdue > 0 ? 'var(--status-danger-text)' : 'var(--text-primary)' }}
+              >
+                {taskStats.overdue}
+              </div>
+            </div>
+            <div className="p-3 rounded-[8px] border border-[var(--border-primary)] bg-[var(--bg-elevated)]">
+              <div className="font-mono text-[10px] text-[var(--text-muted)] uppercase">Due &le; 3 Days</div>
+              <div className="font-mono text-lg font-bold text-[var(--text-primary)] mt-0.5">
+                {taskStats.upcomingSoon}
+              </div>
+            </div>
+          </div>
+        </section>
+      )}
+
       {/* Assigned Counselor Tasks Board with Multi-Filter */}
       <section className="ciq-card overflow-hidden">
         <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
@@ -473,15 +695,30 @@ export default function SuccessRadarView({
             <ListTodo className="w-4 h-4 text-[var(--text-primary)] shrink-0" />
             <div>
               <h2 className="font-mono text-[15px] font-bold text-[var(--text-primary)]">
-                Counselor Task Queue ({scopedTasks.length})
+                {currentUserRole === 'counselor' ? 'My Assigned Tasks' : 'Counselor Task Queue'} ({scopedTasks.length})
               </h2>
               <p className="text-[12px] text-[var(--text-secondary)]">
-                Filter assigned follow-ups and admission tasks by center, counselor, priority, status, and due date.
+                {currentUserRole === 'lead'
+                  ? 'Assign and monitor tasks for counselors reporting directly to your team.'
+                  : 'Filter assigned follow-ups and admission tasks by center, counselor, priority, status, and due date.'}
               </p>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {canAssignTasks && onCreateTask && (
+              <button
+                type="button"
+                onClick={() => {
+                  setTaskFormError(null);
+                  setShowCreateTaskForm((v) => !v);
+                }}
+                className={`${showCreateTaskForm ? 'ciq-btn-secondary' : 'ciq-btn-primary'} !min-h-[32px] !px-3 !text-[11px]`}
+              >
+                {showCreateTaskForm ? <X className="w-3.5 h-3.5" /> : <Plus className="w-3.5 h-3.5" />}
+                {showCreateTaskForm ? 'Close' : 'Assign Task'}
+              </button>
+            )}
             {centers.length > 0 && (
               <select
                 aria-label="Filter tasks by center"
@@ -498,15 +735,17 @@ export default function SuccessRadarView({
               </select>
             )}
 
-            {staffDirectory.length > 0 && (
+            {(currentUserRole === 'lead' ? myTeamCounselors : staffDirectory).length > 0 && (
               <select
                 aria-label="Filter tasks by counselor"
                 value={taskCounselorFilter}
                 onChange={(e) => setTaskCounselorFilter(e.target.value)}
                 className="ciq-select !h-8 !text-[11px]"
               >
-                <option value="all">All Staff</option>
-                {staffDirectory.map((m) => (
+                <option value="all">
+                  {currentUserRole === 'lead' ? 'All Team Counselors' : 'All Staff'}
+                </option>
+                {(currentUserRole === 'lead' ? myTeamCounselors : staffDirectory).map((m) => (
                   <option key={m.uid} value={m.uid}>
                     {m.name}
                   </option>
@@ -549,6 +788,170 @@ export default function SuccessRadarView({
             />
           </div>
         </div>
+
+        {showCreateTaskForm && canAssignTasks && onCreateTask && (
+          <form
+            onSubmit={(e) => void handleCreateRadarTask(e)}
+            className="p-4 sm:p-5 border-b border-[var(--border-primary)] bg-[var(--bg-elevated)] space-y-3"
+          >
+            {staffLoading && (
+              <div className="flex items-center gap-2 text-xs text-[var(--text-muted)]">
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                <span>Loading active team counselors...</span>
+              </div>
+            )}
+            {staffError && (
+              <div
+                className="p-2.5 rounded-[8px] border text-xs"
+                style={{
+                  backgroundColor: 'var(--status-danger-bg)',
+                  borderColor: 'var(--status-danger-border)',
+                  color: 'var(--status-danger-text)',
+                }}
+              >
+                {staffError}
+              </div>
+            )}
+            {taskFormError && (
+              <div
+                className="p-2.5 rounded-[8px] border text-xs"
+                style={{
+                  backgroundColor: 'var(--status-danger-bg)',
+                  borderColor: 'var(--status-danger-border)',
+                  color: 'var(--status-danger-text)',
+                }}
+              >
+                {taskFormError}
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              <div>
+                <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                  Student / Lead *
+                </label>
+                <select
+                  value={selectedTaskStudent?.id ?? ''}
+                  onChange={(e) => setNewTaskStudentId(e.target.value)}
+                  className="ciq-select w-full"
+                >
+                  {scopedStudents.length === 0 ? (
+                    <option value="">No leads available in center</option>
+                  ) : (
+                    scopedStudents.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name} ({s.campus})
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                  {currentUserRole === 'lead' ? 'Team Counselor *' : 'Assign Staff *'}
+                </label>
+                <select
+                  value={
+                    newTaskAssigneeUid && eligibleTaskAssignees.some((m) => m.uid === newTaskAssigneeUid)
+                      ? newTaskAssigneeUid
+                      : eligibleTaskAssignees[0]?.uid ?? ''
+                  }
+                  disabled={eligibleTaskAssignees.length === 0}
+                  onChange={(e) => setNewTaskAssigneeUid(e.target.value)}
+                  className="ciq-select w-full"
+                >
+                  {eligibleTaskAssignees.length === 0 ? (
+                    <option value="">
+                      {currentUserRole === 'lead'
+                        ? 'No reporting counselors assigned to your team'
+                        : 'No active staff available in center'}
+                    </option>
+                  ) : (
+                    eligibleTaskAssignees.map((m) => (
+                      <option key={m.uid} value={m.uid}>
+                        {m.name} — {m.role === 'lead' ? 'Team Lead' : 'Counselor'}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              <div>
+                <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                  Priority
+                </label>
+                <select
+                  value={newTaskPriority}
+                  onChange={(e) => setNewTaskPriority(e.target.value as TaskPriority)}
+                  className="ciq-select w-full"
+                >
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="urgent">Urgent</option>
+                </select>
+              </div>
+              <div className="sm:col-span-2">
+                <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                  Task Title *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={newTaskTitle}
+                  onChange={(e) => setNewTaskTitle(e.target.value)}
+                  placeholder="e.g., Follow up on scholarship application docs"
+                  className="ciq-input w-full"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Due Date *
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={newTaskDueDate}
+                    onChange={(e) => setNewTaskDueDate(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+                <div>
+                  <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                    Due Time
+                  </label>
+                  <input
+                    type="time"
+                    value={newTaskDueTime}
+                    onChange={(e) => setNewTaskDueTime(e.target.value)}
+                    className="ciq-input w-full"
+                  />
+                </div>
+              </div>
+              <div className="sm:col-span-2 lg:col-span-3">
+                <label className="block font-mono text-[11px] font-bold text-[var(--text-secondary)] mb-1">
+                  Description / Instructions
+                </label>
+                <input
+                  type="text"
+                  value={newTaskDescription}
+                  onChange={(e) => setNewTaskDescription(e.target.value)}
+                  placeholder="Optional counselor instructions..."
+                  className="ciq-input w-full"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="submit"
+                disabled={creatingTask || eligibleTaskAssignees.length === 0 || !selectedTaskStudent}
+                className="ciq-btn-primary !min-h-[34px] !px-4 !text-xs"
+              >
+                {creatingTask && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Create &amp; Assign Task
+              </button>
+            </div>
+          </form>
+        )}
 
         {scopedTasks.length === 0 ? (
           <div className="p-8 text-center text-[13px] text-[var(--text-secondary)]">
@@ -618,7 +1021,28 @@ export default function SuccessRadarView({
                     </div>
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    {onUpdateTask && canEdit && (
+                      <select
+                        aria-label={`Update status for ${task.title}`}
+                        disabled={busyTaskId === task.id}
+                        value={task.status}
+                        onChange={async (e) => {
+                          setBusyTaskId(task.id);
+                          try {
+                            await onUpdateTask(task.id, { status: e.target.value as TaskStatus });
+                          } finally {
+                            setBusyTaskId(null);
+                          }
+                        }}
+                        className="ciq-select !h-8 !py-0 !text-[11px] font-mono w-auto"
+                      >
+                        <option value="pending">Pending</option>
+                        <option value="in_progress">In Progress</option>
+                        <option value="completed">Completed</option>
+                        {task.status === 'overdue' && <option value="overdue">Overdue</option>}
+                      </select>
+                    )}
                     {onUpdateTask && canEdit && !isDone && (
                       <button
                         type="button"

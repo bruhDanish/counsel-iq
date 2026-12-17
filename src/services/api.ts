@@ -158,11 +158,16 @@ export function transcribeAudioFile(
   );
 }
 
-export function generateUnifiedFollowupPlan(params: {
-  student: StudentProfile;
-  calls: CallRecord[];
-}): Promise<UnifiedFollowupPlan> {
-  return postJson<UnifiedFollowupPlan>('/api/followup-plan', {
+export async function generateUnifiedFollowupPlan(
+  params: {
+    student: StudentProfile;
+    calls: CallRecord[];
+    demoToken?: string | null;
+  },
+  signal?: AbortSignal
+): Promise<UnifiedFollowupPlan> {
+  const scopedCalls = params.calls.filter((c) => c.studentId === params.student.id);
+  const body = {
     student: {
       id: params.student.id,
       name: params.student.name,
@@ -172,7 +177,9 @@ export function generateUnifiedFollowupPlan(params: {
       leadStatus: params.student.leadStatus,
       preferredLanguage: params.student.preferredLanguage,
     },
-    calls: params.calls.map((c) => ({
+    calls: scopedCalls.map((c) => ({
+      id: c.id,
+      studentId: c.studentId,
       date: c.date,
       summaryBullets: c.summaryBullets,
       pendingQueries: c.pendingQueries,
@@ -181,5 +188,24 @@ export function generateUnifiedFollowupPlan(params: {
         status: cm.status,
       })),
     })),
-  });
+  };
+
+  if (params.demoToken) {
+    const response = await fetch('/api/demo/followup-plan', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${params.demoToken}`,
+      },
+      body: JSON.stringify(body),
+      signal,
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(payload?.error || 'Unable to generate follow-up brief in Demo Mode.');
+    }
+    return payload as UnifiedFollowupPlan;
+  }
+
+  return postJson<UnifiedFollowupPlan>('/api/followup-plan', body, signal);
 }

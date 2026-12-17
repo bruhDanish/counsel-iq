@@ -329,6 +329,18 @@ export default function FloatingNotepad({
       setSaveStatus(demoRecord?.updatedAt ? 'saved' : 'idle');
       setLastSavedAt(demoRecord?.updatedAt ?? null);
       setSaveError(null);
+    } else if (userId && draftsRef.current[studentId] !== undefined) {
+      setNotes(draftsRef.current[studentId]);
+      const savedAt = lastSavedByStudentRef.current[studentId] ?? null;
+      setSaveStatus(savedAt ? 'saved' : 'idle');
+      setLastSavedAt(savedAt);
+      setSaveError(null);
+    } else if (!isOpen) {
+      // Notepad is closed and student has not been fetched yet: avoid opening a background Firestore listener
+      setNotes('');
+      setSaveStatus('idle');
+      setLastSavedAt(null);
+      setSaveError(null);
     } else {
       // Clear previous student's text immediately while fetching the new student's remote note
       setNotes('');
@@ -336,8 +348,11 @@ export default function FloatingNotepad({
       setLastSavedAt(null);
       setSaveError(null);
     }
+  }, [studentId, userId, isOpen, flushSaveForStudent]);
 
-    if (!userId) return;
+  // Subscribe to Firestore note ONLY while Notepad panel is actually open
+  useEffect(() => {
+    if (!isOpen || !userId || !studentId) return;
 
     const unsub = subscribeToStudentNoteInDb(
       userId,
@@ -373,7 +388,7 @@ export default function FloatingNotepad({
     );
 
     return () => unsub();
-  }, [studentId, userId, flushSaveForStudent]);
+  }, [isOpen, studentId, userId]);
 
   // Flush all pending timers on unmount
   useEffect(() => {

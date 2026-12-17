@@ -1,12 +1,16 @@
 import crypto from 'crypto';
 import { getAuth, type UserRecord } from 'firebase-admin/auth';
-import { FieldValue, getFirestore, type Firestore } from 'firebase-admin/firestore';
+import { FieldValue, type Firestore } from 'firebase-admin/firestore';
 import type { Request } from 'express';
 import {
   getFirebaseAdminApp,
+  getSafeFirestore,
   hasAdminServiceAccountCredentials,
+  invalidateAuthUserCache,
+  withTimeout,
   type AuthenticatedUser,
 } from './auth.js';
+import { emitCacheInvalidate, onCacheInvalidate, TtlCache } from './cache.js';
 import {
   ALL_PERMISSIONS,
   DEFAULT_CENTER_IDS,
@@ -45,6 +49,8 @@ export interface ManagedUserDto {
   primaryCenterId: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
+  teamLeadName?: string | null;
   mustChangePassword?: boolean;
   status: 'active' | 'disabled' | 'deleted';
   emailVerified: boolean;
@@ -128,8 +134,99 @@ function requireAdminServices(): {
   const app = getFirebaseAdminApp();
   return {
     auth: getAuth(app),
-    db: getFirestore(app),
+    db: getSafeFirestore(app),
   };
+}
+
+let cachedSecuritySettings: { value: PlatformSecuritySettingsDto; expiresAt: number } | null = null;
+const SECURITY_SETTINGS_CACHE_TTL_MS = 60_000;
+
+interface CachedDocSnapshotRow {
+  id: string;
+  data: Record<string, unknown>;
+}
+
+const authUsersListCache = new TtlCache<UserRecord[]>(20_000, 2);
+const usersDocsCache = new TtlCache<CachedDocSnapshotRow[]>(20_000, 2);
+const institutionsDocsCache = new TtlCache<CachedDocSnapshotRow[]>(30_000, 2);
+const centersDocsCache = new TtlCache<CachedDocSnapshotRow[]>(30_000, 2);
+const invitationsDocsCache = new TtlCache<CachedDocSnapshotRow[]>(20_000, 2);
+const auditLogsCache = new TtlCache<AuditLogDto[]>(15_000, 8);
+
+onCacheInvalidate(['centers'], () => {
+  centersDocsCache.invalidate();
+});
+
+function invalidateAdminStoreCaches(opts: {
+  users?: boolean;
+  institutions?: boolean;
+  centers?: boolean;
+  invitations?: boolean;
+  auditLogs?: boolean;
+}): void {
+  if (opts.users) {
+    authUsersListCache.invalidate();
+    usersDocsCache.invalidate();
+    emitCacheInvalidate('users');
+  }
+  if (opts.institutions) {
+    institutionsDocsCache.invalidate();
+    emitCacheInvalidate('institutions');
+  }
+  if (opts.centers) {
+    centersDocsCache.invalidate();
+    emitCacheInvalidate('centers');
+  }
+  if (opts.invitations) {
+    invitationsDocsCache.invalidate();
+    emitCacheInvalidate('invitations');
+  }
+  if (opts.auditLogs) {
+    auditLogsCache.invalidate();
+  }
+}
+
+async function getCachedAuthUsers(auth: ReturnType<typeof getAuth>): Promise<UserRecord[]> {
+  return authUsersListCache.getOrLoad('all', async () => {
+    const res = await withTimeout(auth.listUsers(1000), 10_000, 'auth.listUsers');
+    return res.users;
+  });
+}
+
+async function getCachedUsersDocs(db: Firestore): Promise<CachedDocSnapshotRow[]> {
+  return usersDocsCache.getOrLoad('all', async () => {
+    const snap = await withTimeout(db.collection('users').limit(500).get(), 10_000, 'users.list');
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  });
+}
+
+async function getCachedInstitutionsDocs(db: Firestore): Promise<CachedDocSnapshotRow[]> {
+  return institutionsDocsCache.getOrLoad('all', async () => {
+    const snap = await withTimeout(
+      db.collection('institutions').limit(150).get(),
+      10_000,
+      'institutions.list'
+    );
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  });
+}
+
+async function getCachedCentersDocs(db: Firestore): Promise<CachedDocSnapshotRow[]> {
+  return centersDocsCache.getOrLoad('all', async () => {
+    const snap = await withTimeout(db.collection('centers').limit(100).get(), 10_000, 'centers.list');
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  });
+}
+
+async function getCachedInvitationsDocs(db: Firestore): Promise<CachedDocSnapshotRow[]> {
+  return invitationsDocsCache.getOrLoad('all', async () => {
+    const snap = await withTimeout(
+      db.collection('invitations').limit(300).get(),
+      10_000,
+      'invitations.list'
+    );
+    return snap.docs.map((d) => ({ id: d.id, data: d.data() }));
+  });
 }
 
 function isoOrNull(value: unknown): string | null {
@@ -196,6 +293,7 @@ export async function writeAuditLog(params: {
       after: params.after ?? null,
       timestamp: new Date().toISOString(),
     });
+    auditLogsCache.invalidate();
   } catch (err) {
     console.error('[Audit] Failed to record audit log:', err instanceof Error ? err.message : 'unknown');
   }
@@ -205,7 +303,8 @@ function mergeManagedUser(
   authUser: UserRecord | null,
   dbData: Record<string, unknown> | null,
   institutionNameMap: Map<string, string>,
-  centerNameMap: Map<string, string> = new Map()
+  centerNameMap: Map<string, string> = new Map(),
+  userNameMap: Map<string, string> = new Map()
 ): ManagedUserDto {
   const uid = authUser?.uid ?? String(dbData?.uid ?? '');
   const email = (authUser?.email ?? String(dbData?.email ?? '')).toLowerCase();
@@ -248,6 +347,17 @@ function mergeManagedUser(
     dbData?.isProtectedInitialSuperAdmin === true ||
     (email === INITIAL_SUPER_ADMIN_EMAIL && role === 'super_admin');
 
+  const teamLeadUid =
+    role === 'counselor' && typeof dbData?.teamLeadUid === 'string' && dbData.teamLeadUid.trim()
+      ? dbData.teamLeadUid.trim()
+      : null;
+  const teamLeadName = teamLeadUid
+    ? userNameMap.get(teamLeadUid) ??
+      (typeof dbData?.teamLeadName === 'string' && dbData.teamLeadName.trim()
+        ? dbData.teamLeadName.trim()
+        : null)
+    : null;
+
   return {
     uid,
     email,
@@ -265,6 +375,8 @@ function mergeManagedUser(
     primaryCenterId,
     designation: typeof dbData?.designation === 'string' ? dbData.designation : undefined,
     phone: typeof dbData?.phone === 'string' ? dbData.phone : undefined,
+    teamLeadUid,
+    teamLeadName,
     mustChangePassword: dbData?.mustChangePassword === true || claims.mustChangePassword === true,
     status,
     emailVerified: authUser?.emailVerified ?? Boolean(dbData?.emailVerified),
@@ -273,6 +385,114 @@ function mergeManagedUser(
       isoOrNull(authUser?.metadata.lastSignInTime) ?? isoOrNull(dbData?.lastLoginAt),
     isProtectedInitialSuperAdmin: isProtected,
   };
+}
+
+async function resolveAndValidateTeamLead(
+  db: Firestore,
+  params: {
+    actor: AuthenticatedUser;
+    targetUid?: string;
+    targetRole: PlatformRole;
+    targetInstitutionId: string | null;
+    targetCenterIds: string[];
+    requestedTeamLeadUid?: string | null;
+  }
+): Promise<{ teamLeadUid: string | null; teamLeadName: string | null }> {
+  const raw = params.requestedTeamLeadUid;
+  if (raw === undefined || raw === null || raw.trim() === '') {
+    return { teamLeadUid: null, teamLeadName: null };
+  }
+  const leadUid = raw.trim();
+  if (params.targetRole !== 'counselor') {
+    throw new AdminOperationError(
+      400,
+      'INVALID_HIERARCHY_TARGET',
+      'Only users with the Counselor role can be assigned under a Reporting Team Lead.'
+    );
+  }
+  if (params.targetUid && leadUid === params.targetUid) {
+    throw new AdminOperationError(
+      400,
+      'SELF_ASSIGNMENT_DENIED',
+      'A user cannot be assigned as their own Reporting Team Lead.'
+    );
+  }
+
+  const leadSnap = await db.doc(`users/${leadUid}`).get();
+  if (!leadSnap.exists) {
+    throw new AdminOperationError(404, 'TEAM_LEAD_NOT_FOUND', 'Selected Team Lead account was not found.');
+  }
+  const leadData = leadSnap.data() as Record<string, unknown>;
+  const leadStatus = String(leadData.status ?? 'active');
+  if (leadStatus === 'disabled' || leadStatus === 'deleted') {
+    throw new AdminOperationError(
+      400,
+      'TEAM_LEAD_INACTIVE',
+      'Inactive or disabled users cannot be assigned as a Reporting Team Lead.'
+    );
+  }
+  if (normalizeRole(leadData.role) !== 'lead') {
+    throw new AdminOperationError(
+      400,
+      'NOT_A_TEAM_LEAD',
+      'Selected user must have the active Team Lead role.'
+    );
+  }
+
+  const leadInst = typeof leadData.institutionId === 'string' && leadData.institutionId.trim()
+    ? leadData.institutionId.trim()
+    : null;
+  if (params.targetInstitutionId && leadInst && leadInst !== params.targetInstitutionId) {
+    throw new AdminOperationError(
+      403,
+      'TEAM_LEAD_INSTITUTION_MISMATCH',
+      'Team Lead and Counselor must belong to the same institution.'
+    );
+  }
+
+  const leadCenters = Array.isArray(leadData.centerIds) ? leadData.centerIds.map(String) : [];
+  if (
+    params.actor.role !== 'super_admin' &&
+    params.actor.centerIds.length > 0 &&
+    !leadCenters.some((cid) => params.actor.centerIds.includes(cid))
+  ) {
+    throw new AdminOperationError(
+      403,
+      'CENTER_ESCALATION_DENIED',
+      'Selected Team Lead is outside your authorized center scope.'
+    );
+  }
+  if (
+    params.targetCenterIds.length > 0 &&
+    leadCenters.length > 0 &&
+    !params.targetCenterIds.some((cid) => leadCenters.includes(cid))
+  ) {
+    throw new AdminOperationError(
+      400,
+      'TEAM_LEAD_CENTER_MISMATCH',
+      'Team Lead and Counselor must share at least one assigned counseling center.'
+    );
+  }
+
+  const leadName = String(leadData.displayName ?? leadData.email ?? leadSnap.id).trim();
+  return { teamLeadUid: leadSnap.id, teamLeadName: leadName };
+}
+
+async function detachReportsOfTeamLead(db: Firestore, teamLeadUid: string): Promise<number> {
+  const snap = await db.collection('users').where('teamLeadUid', '==', teamLeadUid).get();
+  if (snap.empty) return 0;
+  const nowIso = new Date().toISOString();
+  const batch = db.batch();
+  for (const docSnap of snap.docs) {
+    batch.update(docSnap.ref, {
+      teamLeadUid: null,
+      teamLeadName: null,
+      updatedAt: nowIso,
+    });
+    invalidateAuthUserCache(docSnap.id);
+  }
+  await batch.commit();
+  return snap.size;
 }
 
 function ensureInstitutionScope(
@@ -294,41 +514,50 @@ function ensureInstitutionScope(
 export async function listAllManagedUsers(actor: AuthenticatedUser): Promise<ManagedUserDto[]> {
   const { auth, db } = requireAdminServices();
 
-  const [usersResult, usersSnap, instSnap, centersSnap] = await Promise.all([
-    auth.listUsers(1000),
-    db.collection('users').get(),
-    db.collection('institutions').get(),
-    db.collection('centers').get(),
-  ]);
+  const [authUsers, userDocs, instDocs, centerDocs] = await withTimeout(
+    Promise.all([
+      getCachedAuthUsers(auth),
+      getCachedUsersDocs(db),
+      getCachedInstitutionsDocs(db),
+      getCachedCentersDocs(db),
+    ]),
+    10_000,
+    'listAllManagedUsers'
+  );
 
   const instMap = new Map<string, string>();
-  for (const doc of instSnap.docs) {
-    const data = doc.data();
-    instMap.set(doc.id, String(data.name ?? doc.id));
+  for (const doc of instDocs) {
+    instMap.set(doc.id, String(doc.data.name ?? doc.id));
   }
 
   const centerMap = new Map<string, string>();
-  for (const doc of centersSnap.docs) {
-    const data = doc.data();
-    centerMap.set(doc.id, String(data.name ?? doc.id));
+  for (const doc of centerDocs) {
+    centerMap.set(doc.id, String(doc.data.name ?? doc.id));
   }
 
   const dbMap = new Map<string, Record<string, unknown>>();
-  for (const doc of usersSnap.docs) {
-    dbMap.set(doc.id, doc.data());
+  const userNameMap = new Map<string, string>();
+  for (const doc of userDocs) {
+    dbMap.set(doc.id, doc.data);
+    if (doc.data.status !== 'deleted') {
+      const nameVal = String(doc.data.displayName ?? doc.data.email ?? '').trim();
+      if (nameVal) userNameMap.set(doc.id, nameVal);
+    }
   }
 
   const seenUids = new Set<string>();
   const merged: ManagedUserDto[] = [];
 
-  for (const authUser of usersResult.users) {
+  for (const authUser of authUsers) {
     seenUids.add(authUser.uid);
-    merged.push(mergeManagedUser(authUser, dbMap.get(authUser.uid) ?? null, instMap, centerMap));
+    merged.push(
+      mergeManagedUser(authUser, dbMap.get(authUser.uid) ?? null, instMap, centerMap, userNameMap)
+    );
   }
 
   for (const [uid, dbData] of dbMap.entries()) {
     if (!seenUids.has(uid)) {
-      merged.push(mergeManagedUser(null, { ...dbData, uid }, instMap, centerMap));
+      merged.push(mergeManagedUser(null, { ...dbData, uid }, instMap, centerMap, userNameMap));
     }
   }
 
@@ -384,12 +613,17 @@ export async function getManagedUserDetail(
     centerMap.set(doc.id, String(doc.data().name ?? doc.id));
   }
 
-  const dto = mergeManagedUser(
-    authUser,
-    userDoc.exists ? (userDoc.data() as Record<string, unknown>) : null,
-    instMap,
-    centerMap
-  );
+  const userData = userDoc.exists ? (userDoc.data() as Record<string, unknown>) : null;
+  const userNameMap = new Map<string, string>();
+  if (typeof userData?.teamLeadUid === 'string' && userData.teamLeadUid.trim()) {
+    const tlSnap = await db.doc(`users/${userData.teamLeadUid.trim()}`).get().catch(() => null);
+    if (tlSnap?.exists) {
+      const tlData = tlSnap.data() as Record<string, unknown>;
+      userNameMap.set(tlSnap.id, String(tlData.displayName ?? tlData.email ?? tlSnap.id));
+    }
+  }
+
+  const dto = mergeManagedUser(authUser, userData, instMap, centerMap, userNameMap);
   ensureInstitutionScope(actor, dto.institutionId, 'viewing user details');
   if (
     actor.role !== 'super_admin' &&
@@ -408,18 +642,74 @@ export async function getManagedUserDetail(
 }
 
 export async function getAdminDashboardOverview(actor: AuthenticatedUser) {
-  const { db } = requireAdminServices();
-  const [users, institutions, centersSnap, invitations, logs] = await Promise.all([
-    listAllManagedUsers(actor),
-    listInstitutions(actor),
-    db.collection('centers').get(),
-    listInvitations(actor),
-    listAuditLogs(actor, 12),
-  ]);
+  const { auth, db } = requireAdminServices();
+  const [authUsers, userDocs, instDocs, centerDocs, invDocs, logs, settings] =
+    await withTimeout(
+      Promise.all([
+        getCachedAuthUsers(auth),
+        getCachedUsersDocs(db),
+        getCachedInstitutionsDocs(db),
+        getCachedCentersDocs(db),
+        getCachedInvitationsDocs(db),
+        listAuditLogs(actor, 12),
+        getPlatformSecuritySettings(),
+      ]),
+      10_000,
+      'getAdminDashboardOverview'
+    );
 
-  const centersList = centersSnap.docs
-    .map((d) => ({ id: d.id, status: String(d.data()?.status ?? 'active') }))
+  const instMap = new Map<string, string>();
+  for (const doc of instDocs) {
+    instMap.set(doc.id, String(doc.data?.name ?? doc.id));
+  }
+  const centerMap = new Map<string, string>();
+  for (const doc of centerDocs) {
+    centerMap.set(doc.id, String(doc.data?.name ?? doc.id));
+  }
+  const dbMap = new Map<string, Record<string, unknown>>();
+  for (const doc of userDocs) {
+    dbMap.set(doc.id, doc.data);
+  }
+
+  const seenUids = new Set<string>();
+  const mergedUsers: ManagedUserDto[] = [];
+  for (const authUser of authUsers) {
+    seenUids.add(authUser.uid);
+    mergedUsers.push(mergeManagedUser(authUser, dbMap.get(authUser.uid) ?? null, instMap, centerMap));
+  }
+  for (const [uid, dbData] of dbMap.entries()) {
+    if (!seenUids.has(uid)) {
+      mergedUsers.push(mergeManagedUser(null, { ...dbData, uid }, instMap, centerMap));
+    }
+  }
+
+  const users =
+    actor.role === 'super_admin'
+      ? mergedUsers
+      : mergedUsers.filter((u) => {
+          if (actor.institutionId && u.institutionId && u.institutionId !== actor.institutionId) {
+            return false;
+          }
+          if (actor.centerIds.length > 0 && u.centerIds.length > 0) {
+            return u.centerIds.some((cid) => actor.centerIds.includes(cid));
+          }
+          return true;
+        });
+
+  const institutions = instDocs
+    .map((doc) => ({ id: doc.id, status: doc.data?.status === 'inactive' ? 'inactive' : 'active' }))
+    .filter((i) => actor.role === 'super_admin' || !actor.institutionId || i.id === actor.institutionId);
+
+  const centersList = centerDocs
+    .map((d) => ({ id: d.id, status: String(d.data?.status ?? 'active') }))
     .filter((c) => actor.role === 'super_admin' || actor.centerIds.includes(c.id));
+
+  const invitations = invDocs
+    .map((d) => ({
+      institutionId: typeof d.data?.institutionId === 'string' ? (d.data?.institutionId as string) : null,
+      status: String(d.data?.status ?? 'pending'),
+    }))
+    .filter((inv) => actor.role === 'super_admin' || !actor.institutionId || inv.institutionId === actor.institutionId);
 
   const now = Date.now();
   const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
@@ -442,7 +732,7 @@ export async function getAdminDashboardOverview(actor: AuthenticatedUser) {
       pendingInvitations: invitations.filter((inv) => inv.status === 'pending' || inv.status === 'sent').length,
     },
     recentActivity: logs,
-    settingsDocExists: (await db.doc('platformConfig/security').get()).exists,
+    settingsDocExists: Boolean(settings.updatedAt),
   };
 }
 
@@ -456,6 +746,7 @@ export async function createInvitationOrUser(params: {
   primaryCenterId?: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
   role: PlatformRole;
   permissions?: AdminPermission[];
   provisionMethod: 'invite' | 'direct';
@@ -534,6 +825,13 @@ export async function createInvitationOrUser(params: {
   }
 
   const resolvedPerms = sanitizePermissions(params.permissions, params.role);
+  const { teamLeadUid, teamLeadName } = await resolveAndValidateTeamLead(db, {
+    actor: params.actor,
+    targetRole: params.role,
+    targetInstitutionId: effectiveInstitutionId,
+    targetCenterIds: requestedCenters,
+    requestedTeamLeadUid: params.teamLeadUid,
+  });
   if (
     params.role === 'admin' &&
     !isSubsetOfPermissions(resolvedPerms, params.actor.role, params.actor.permissions)
@@ -563,67 +861,9 @@ export async function createInvitationOrUser(params: {
   }
 
   let provisionedUid: string | null = null;
-
-  if (params.provisionMethod === 'direct') {
-    const existingUser = await auth.getUserByEmail(targetEmail).catch(() => null);
-    if (existingUser) {
-      throw new AdminOperationError(
-        409,
-        'USER_EXISTS',
-        'A Firebase user with this email already exists.'
-      );
-    }
-
-    const tempPass = params.temporaryPassword?.trim() || '';
-    if (tempPass.length < 8) {
-      throw new AdminOperationError(
-        400,
-        'TEMPORARY_PASSWORD_REQUIRED',
-        'A temporary password of at least 8 characters is required when provisioning an account.'
-      );
-    }
-
-    const createdUser = await auth.createUser({
-      email: targetEmail,
-      password: tempPass,
-      displayName: params.name.trim(),
-      emailVerified: false,
-      disabled: false,
-    });
-    provisionedUid = createdUser.uid;
-    await auth.setCustomUserClaims(createdUser.uid, {
-      role: params.role,
-      institutionId: effectiveInstitutionId,
-      centerIds: requestedCenters,
-      mustChangePassword: true,
-      disabled: false,
-    });
-    await db.doc(`users/${createdUser.uid}`).set(
-      {
-        uid: createdUser.uid,
-        email: targetEmail,
-        displayName: params.name.trim(),
-        photoURL: '',
-        role: params.role,
-        permissions: resolvedPerms,
-        institutionId: effectiveInstitutionId,
-        centerIds: requestedCenters,
-        primaryCenterId,
-        designation: params.designation?.trim() ?? '',
-        phone: params.phone?.trim() ?? '',
-        mustChangePassword: true,
-        status: 'active',
-        emailVerified: false,
-        invitedBy: params.actor.uid,
-        createdAt: now.toISOString(),
-        updatedAt: now.toISOString(),
-      },
-      { merge: true }
-    );
-  }
-
-  const baseUrl = buildPublicAppUrl(params.req);
-  const inviteUrl = `${baseUrl}/?inviteToken=${rawToken}`;
+  let mailOutcome: Awaited<ReturnType<typeof sendInvitationEmail>>;
+  let inviteRefId: string;
+  let initialInviteStatus: InvitationDto['status'];
 
   const roleLabels: Record<PlatformRole, string> = {
     super_admin: 'Super Admin',
@@ -633,67 +873,164 @@ export async function createInvitationOrUser(params: {
     viewer: 'Viewer',
   };
 
-  const mailOutcome = await sendInvitationEmail({
-    toEmail: targetEmail,
-    recipientName: params.name.trim(),
-    roleLabel: roleLabels[params.role],
-    centerNames,
-    inviteUrl,
-    invitedByEmail: params.actor.email,
-    expiresAtIso: expiresAt.toISOString(),
-  });
+  try {
+    if (params.provisionMethod === 'direct') {
+      const existingUser = await auth.getUserByEmail(targetEmail).catch(() => null);
+      if (existingUser) {
+        throw new AdminOperationError(
+          409,
+          'USER_EXISTS',
+          'A Firebase user with this email already exists.'
+        );
+      }
 
-  const initialInviteStatus: InvitationDto['status'] = mailOutcome.delivered ? 'sent' : 'pending';
+      const tempPass = params.temporaryPassword?.trim() || '';
+      if (tempPass.length < 8) {
+        throw new AdminOperationError(
+          400,
+          'TEMPORARY_PASSWORD_REQUIRED',
+          'A temporary password of at least 8 characters is required when provisioning an account.'
+        );
+      }
 
-  const inviteRef = await db.collection('invitations').add({
-    email: targetEmail,
-    name: params.name.trim(),
-    uid: provisionedUid,
-    institutionId: effectiveInstitutionId,
-    institutionName,
-    centerIds: requestedCenters,
-    centerNames,
-    designation: params.designation?.trim() ?? '',
-    role: params.role,
-    permissions: resolvedPerms,
-    tokenHash,
-    status: initialInviteStatus,
-    emailDeliveryStatus: mailOutcome.status,
-    invitedByUid: params.actor.uid,
-    invitedByEmail: params.actor.email,
-    createdAt: now.toISOString(),
-    expiresAt: expiresAt.toISOString(),
-    acceptedAt: null,
-    revokedAt: null,
-  });
+      const createdUser = await withTimeout(
+        auth.createUser({
+          email: targetEmail,
+          password: tempPass,
+          displayName: params.name.trim(),
+          emailVerified: false,
+          disabled: false,
+        }),
+        10_000,
+        'auth.createUser'
+      );
+      provisionedUid = createdUser.uid;
+      await withTimeout(
+        auth.setCustomUserClaims(createdUser.uid, {
+          role: params.role,
+          institutionId: effectiveInstitutionId,
+          centerIds: requestedCenters,
+          mustChangePassword: true,
+          disabled: false,
+        }),
+        8_000,
+        'auth.setCustomUserClaims'
+      );
+      await withTimeout(
+        db.doc(`users/${createdUser.uid}`).set(
+          {
+            uid: createdUser.uid,
+            email: targetEmail,
+            displayName: params.name.trim(),
+            photoURL: '',
+            role: params.role,
+            permissions: resolvedPerms,
+            institutionId: effectiveInstitutionId,
+            centerIds: requestedCenters,
+            primaryCenterId,
+            designation: params.designation?.trim() ?? '',
+            phone: params.phone?.trim() ?? '',
+            teamLeadUid,
+            teamLeadName,
+            mustChangePassword: true,
+            status: 'active',
+            emailVerified: false,
+            invitedBy: params.actor.uid,
+            createdAt: now.toISOString(),
+            updatedAt: now.toISOString(),
+          },
+          { merge: true }
+        ),
+        10_000,
+        'users.set'
+      );
+    }
 
-  await writeAuditLog({
-    actorUid: params.actor.uid,
-    actorEmail: params.actor.email,
-    actorRole: params.actor.role,
-    action: params.provisionMethod === 'direct' ? 'USER_CREATED' : 'USER_INVITED',
-    targetType: params.provisionMethod === 'direct' ? 'user' : 'invitation',
-    targetId: provisionedUid ?? inviteRef.id,
-    targetLabel: targetEmail,
-    status: 'success',
-    requestId: params.req?.requestId,
-    after: {
-      role: params.role,
-      centerIds: requestedCenters,
-      institutionId: effectiveInstitutionId,
-      provisionMethod: params.provisionMethod,
+    const baseUrl = buildPublicAppUrl(params.req);
+    const inviteUrl = `${baseUrl}/?inviteToken=${rawToken}`;
+
+    mailOutcome = await sendInvitationEmail({
+      toEmail: targetEmail,
+      recipientName: params.name.trim(),
+      roleLabel: roleLabels[params.role],
+      centerNames,
+      inviteUrl,
+      invitedByEmail: params.actor.email,
+      expiresAtIso: expiresAt.toISOString(),
+    });
+
+    initialInviteStatus = mailOutcome.delivered ? 'sent' : 'pending';
+
+    const inviteRef = await withTimeout(
+      db.collection('invitations').add({
+        email: targetEmail,
+        name: params.name.trim(),
+        uid: provisionedUid,
+        institutionId: effectiveInstitutionId,
+        institutionName,
+        centerIds: requestedCenters,
+        centerNames,
+        designation: params.designation?.trim() ?? '',
+        teamLeadUid,
+        teamLeadName,
+        role: params.role,
+        permissions: resolvedPerms,
+        tokenHash,
+        status: initialInviteStatus,
+        emailDeliveryStatus: mailOutcome.status,
+        invitedByUid: params.actor.uid,
+        invitedByEmail: params.actor.email,
+        createdAt: now.toISOString(),
+        expiresAt: expiresAt.toISOString(),
+        acceptedAt: null,
+        revokedAt: null,
+      }),
+      10_000,
+      'invitations.add'
+    );
+    inviteRefId = inviteRef.id;
+
+    if (provisionedUid) {
+      invalidateAuthUserCache(provisionedUid);
+    }
+    invalidateAdminStoreCaches({ users: Boolean(provisionedUid), invitations: true, auditLogs: true });
+
+    await writeAuditLog({
+      actorUid: params.actor.uid,
+      actorEmail: params.actor.email,
+      actorRole: params.actor.role,
+      action: params.provisionMethod === 'direct' ? 'USER_CREATED' : 'USER_INVITED',
+      targetType: params.provisionMethod === 'direct' ? 'user' : 'invitation',
+      targetId: provisionedUid ?? inviteRefId,
+      targetLabel: targetEmail,
+      status: 'success',
+      requestId: params.req?.requestId,
+      after: {
+        role: params.role,
+        centerIds: requestedCenters,
+        institutionId: effectiveInstitutionId,
+        provisionMethod: params.provisionMethod,
+        emailDeliveryStatus: mailOutcome.status,
+      },
+    });
+
+    return {
+      invitationId: inviteRefId,
+      uid: provisionedUid,
+      inviteUrl,
+      expiresAt: expiresAt.toISOString(),
+      status: initialInviteStatus,
       emailDeliveryStatus: mailOutcome.status,
-    },
-  });
-
-  return {
-    invitationId: inviteRef.id,
-    uid: provisionedUid,
-    inviteUrl,
-    expiresAt: expiresAt.toISOString(),
-    status: initialInviteStatus,
-    emailDeliveryStatus: mailOutcome.status,
-  };
+    };
+  } catch (err) {
+    // Compensate cleanly if Auth account was created before a downstream write failure
+    if (provisionedUid) {
+      await auth.deleteUser(provisionedUid).catch(() => {});
+      await db.doc(`users/${provisionedUid}`).delete().catch(() => {});
+      invalidateAuthUserCache(provisionedUid);
+    }
+    throw err;
+  }
 }
 
 export async function updateManagedUser(params: {
@@ -705,6 +1042,7 @@ export async function updateManagedUser(params: {
   primaryCenterId?: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
   role?: PlatformRole;
   status?: 'active' | 'disabled';
   mustChangePassword?: boolean;
@@ -794,6 +1132,22 @@ export async function updateManagedUser(params: {
       ? params.mustChangePassword
       : Boolean(target.mustChangePassword);
 
+  const requestedLeadUid =
+    params.teamLeadUid !== undefined
+      ? params.teamLeadUid
+      : nextRole === 'counselor'
+        ? target.teamLeadUid ?? null
+        : null;
+  const { teamLeadUid: nextTeamLeadUid, teamLeadName: nextTeamLeadName } =
+    await resolveAndValidateTeamLead(db, {
+      actor: params.actor,
+      targetUid: params.uid,
+      targetRole: nextRole,
+      targetInstitutionId: nextInstitutionId,
+      targetCenterIds: nextCenterIds,
+      requestedTeamLeadUid: requestedLeadUid,
+    });
+
   const authUser = await auth.getUser(params.uid).catch(() => null);
   if (authUser) {
     if (params.displayName !== undefined || params.status !== undefined) {
@@ -828,12 +1182,32 @@ export async function updateManagedUser(params: {
       primaryCenterId: nextPrimaryCenterId,
       ...(params.designation !== undefined ? { designation: params.designation.trim() } : {}),
       ...(params.phone !== undefined ? { phone: params.phone.trim() } : {}),
+      teamLeadUid: nextRole === 'counselor' ? nextTeamLeadUid : null,
+      teamLeadName: nextRole === 'counselor' ? nextTeamLeadName : null,
       mustChangePassword: nextMustChange,
       status: nextStatus,
       updatedAt: new Date().toISOString(),
     },
     { merge: true }
   );
+  // Automatically detach reporting counselors if a Team Lead loses 'lead' role or is deactivated
+  if (target.role === 'lead' && (nextRole !== 'lead' || nextStatus !== 'active')) {
+    await detachReportsOfTeamLead(db, params.uid);
+  }
+  // If user is an active Team Lead whose displayName changed, sync teamLeadName on direct reports
+  if (nextRole === 'lead' && params.displayName !== undefined && params.displayName.trim() !== target.displayName) {
+    const reportsSnap = await db.collection('users').where('teamLeadUid', '==', params.uid).get();
+    if (!reportsSnap.empty) {
+      const b = db.batch();
+      const syncedName = params.displayName.trim();
+      for (const r of reportsSnap.docs) {
+        b.update(r.ref, { teamLeadName: syncedName, updatedAt: new Date().toISOString() });
+      }
+      await b.commit();
+    }
+  }
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -849,6 +1223,7 @@ export async function updateManagedUser(params: {
       displayName: target.displayName,
       institutionId: target.institutionId,
       centerIds: target.centerIds,
+      teamLeadUid: target.teamLeadUid ?? null,
       role: target.role,
       status: target.status,
     },
@@ -856,12 +1231,73 @@ export async function updateManagedUser(params: {
       displayName: params.displayName?.trim() || target.displayName,
       institutionId: nextInstitutionId,
       centerIds: nextCenterIds,
+      teamLeadUid: nextRole === 'counselor' ? nextTeamLeadUid : null,
       role: nextRole,
       status: nextStatus,
     },
   });
 
   return getManagedUserDetail(params.actor, params.uid);
+}
+
+export async function assignCounselorToTeamLead(params: {
+  actor: AuthenticatedUser;
+  counselorUid: string;
+  teamLeadUid: string | null;
+  req?: Request;
+}): Promise<ManagedUserDto> {
+  const { db } = requireAdminServices();
+  const target = await getManagedUserDetail(params.actor, params.counselorUid);
+  if (target.status !== 'active') {
+    throw new AdminOperationError(
+      400,
+      'USER_INACTIVE',
+      'Cannot assign a disabled or deleted user to a team hierarchy.'
+    );
+  }
+  if (target.role !== 'counselor') {
+    throw new AdminOperationError(
+      400,
+      'INVALID_HIERARCHY_TARGET',
+      'Only active Counselors can be assigned under a Reporting Team Lead.'
+    );
+  }
+
+  const { teamLeadUid, teamLeadName } = await resolveAndValidateTeamLead(db, {
+    actor: params.actor,
+    targetUid: params.counselorUid,
+    targetRole: target.role,
+    targetInstitutionId: target.institutionId,
+    targetCenterIds: target.centerIds,
+    requestedTeamLeadUid: params.teamLeadUid,
+  });
+
+  await db.doc(`users/${params.counselorUid}`).set(
+    {
+      teamLeadUid,
+      teamLeadName,
+      updatedAt: new Date().toISOString(),
+    },
+    { merge: true }
+  );
+  invalidateAuthUserCache(params.counselorUid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
+
+  await writeAuditLog({
+    actorUid: params.actor.uid,
+    actorEmail: params.actor.email,
+    actorRole: params.actor.role,
+    action: teamLeadUid ? 'TEAM_LEAD_ASSIGNED' : 'TEAM_LEAD_REMOVED',
+    targetType: 'user',
+    targetId: params.counselorUid,
+    targetLabel: target.email,
+    status: 'success',
+    requestId: params.req?.requestId,
+    before: { teamLeadUid: target.teamLeadUid ?? null, teamLeadName: target.teamLeadName ?? null },
+    after: { teamLeadUid, teamLeadName },
+  });
+
+  return getManagedUserDetail(params.actor, params.counselorUid);
 }
 
 async function ensureAnotherSuperAdminRemains(excludingUid: string): Promise<void> {
@@ -944,10 +1380,16 @@ export async function setUserDisabledState(params: {
       uid: params.uid,
       email: target.email,
       status: nextStatus,
+      ...(params.disabled ? { teamLeadUid: null, teamLeadName: null } : {}),
       updatedAt: new Date().toISOString(),
     },
     { merge: true }
   );
+  if (params.disabled && target.role === 'lead') {
+    await detachReportsOfTeamLead(db, params.uid);
+  }
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1043,12 +1485,19 @@ export async function deleteUserPreservingRecords(params: {
       status: 'deleted',
       role: 'viewer',
       permissions: [],
+      teamLeadUid: null,
+      teamLeadName: null,
       deletedAt: new Date().toISOString(),
       deletedBy: params.actor.uid,
       reassignedToUid: params.reassignToUid ?? null,
     },
     { merge: true }
   );
+  if (target.role === 'lead') {
+    await detachReportsOfTeamLead(db, params.uid);
+  }
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1137,6 +1586,8 @@ export async function promoteUserToAdmin(params: {
     },
     { merge: true }
   );
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1209,6 +1660,8 @@ export async function demoteAdminUser(params: {
     },
     { merge: true }
   );
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1271,6 +1724,8 @@ export async function updateAdminPermissions(params: {
     },
     { merge: true }
   );
+  invalidateAuthUserCache(params.uid);
+  invalidateAdminStoreCaches({ users: true, auditLogs: true });
   await auth.revokeRefreshTokens(params.uid);
 
   await writeAuditLog({
@@ -1292,22 +1747,22 @@ export async function updateAdminPermissions(params: {
 
 export async function listInstitutions(actor: AuthenticatedUser): Promise<InstitutionDto[]> {
   const { db } = requireAdminServices();
-  const [instSnap, usersSnap] = await Promise.all([
-    db.collection('institutions').get(),
-    db.collection('users').get(),
+  const [instDocs, userDocs] = await Promise.all([
+    getCachedInstitutionsDocs(db),
+    getCachedUsersDocs(db),
   ]);
 
   const userCountByInst = new Map<string, number>();
-  for (const u of usersSnap.docs) {
-    const data = u.data();
+  for (const u of userDocs) {
+    const data = u.data;
     const instId = typeof data.institutionId === 'string' ? data.institutionId : '';
     if (instId && data.status !== 'deleted') {
       userCountByInst.set(instId, (userCountByInst.get(instId) ?? 0) + 1);
     }
   }
 
-  const items: InstitutionDto[] = instSnap.docs.map((doc) => {
-    const d = doc.data();
+  const items: InstitutionDto[] = instDocs.map((doc) => {
+    const d = doc.data;
     return {
       id: doc.id,
       name: String(d.name ?? doc.id),
@@ -1362,6 +1817,7 @@ export async function createInstitution(params: {
   };
 
   await db.doc(`institutions/${docId}`).set(payload);
+  invalidateAdminStoreCaches({ institutions: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1417,6 +1873,7 @@ export async function updateInstitution(params: {
   if (params.patch.adminUids !== undefined) updateFields.adminUids = params.patch.adminUids;
 
   await ref.set(updateFields, { merge: true });
+  invalidateAdminStoreCaches({ institutions: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1442,11 +1899,11 @@ export async function updateInstitution(params: {
 
 export async function listInvitations(actor: AuthenticatedUser): Promise<InvitationDto[]> {
   const { db } = requireAdminServices();
-  const snap = await db.collection('invitations').get();
+  const invDocs = await getCachedInvitationsDocs(db);
   const nowMs = Date.now();
 
-  const list: InvitationDto[] = snap.docs.map((doc) => {
-    const d = doc.data();
+  const list: InvitationDto[] = invDocs.map((doc) => {
+    const d = doc.data;
     const expiresAt = isoOrNull(d.expiresAt) ?? new Date().toISOString();
     let status = (d.status as InvitationDto['status']) || 'pending';
     if ((status === 'pending' || status === 'sent') && new Date(expiresAt).getTime() < nowMs) {
@@ -1465,6 +1922,8 @@ export async function listInvitations(actor: AuthenticatedUser): Promise<Invitat
       centerIds,
       centerNames,
       designation: typeof d.designation === 'string' ? d.designation : undefined,
+      teamLeadUid: typeof d.teamLeadUid === 'string' ? d.teamLeadUid : null,
+      teamLeadName: typeof d.teamLeadName === 'string' ? d.teamLeadName : null,
       role: normalizeRole(d.role),
       permissions: sanitizePermissions(d.permissions, normalizeRole(d.role)),
       status,
@@ -1547,6 +2006,7 @@ export async function resendInvitation(params: {
     expiresAt: nextExpiry,
     revokedAt: null,
   });
+  invalidateAdminStoreCaches({ invitations: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1588,6 +2048,7 @@ export async function revokeInvitation(params: {
 
   const revokedAt = new Date().toISOString();
   await ref.update({ status: 'revoked', revokedAt });
+  invalidateAdminStoreCaches({ invitations: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1673,6 +2134,12 @@ export async function acceptInvitationToken(params: {
       ? inv.centerIds.map(String).filter(Boolean)
       : [...DEFAULT_CENTER_IDS];
     const assignedDesignation = typeof inv.designation === 'string' ? inv.designation : '';
+    const assignedTeamLeadUid =
+      assignedRole === 'counselor' && typeof inv.teamLeadUid === 'string' && inv.teamLeadUid.trim()
+        ? inv.teamLeadUid.trim()
+        : null;
+    const assignedTeamLeadName =
+      assignedTeamLeadUid && typeof inv.teamLeadName === 'string' ? inv.teamLeadName : null;
     const acceptedAt = new Date().toISOString();
 
     tx.update(inviteDoc.ref, {
@@ -1692,6 +2159,9 @@ export async function acceptInvitationToken(params: {
         centerIds: assignedCenterIds,
         primaryCenterId: assignedCenterIds[0] ?? null,
         ...(assignedDesignation ? { designation: assignedDesignation } : {}),
+        ...(assignedTeamLeadUid
+          ? { teamLeadUid: assignedTeamLeadUid, teamLeadName: assignedTeamLeadName }
+          : {}),
         status: 'active',
         emailVerified: true,
         updatedAt: acceptedAt,
@@ -1716,6 +2186,8 @@ export async function acceptInvitationToken(params: {
     centerIds: result.centerIds,
     disabled: false,
   });
+  invalidateAuthUserCache(params.actor.uid);
+  invalidateAdminStoreCaches({ users: true, invitations: true, auditLogs: true });
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1741,29 +2213,31 @@ export async function listAuditLogs(
   limitCount = 100
 ): Promise<AuditLogDto[]> {
   const { db } = requireAdminServices();
-  const snap = await db
-    .collection('auditLogs')
-    .orderBy('timestamp', 'desc')
-    .limit(Math.min(limitCount, 250))
-    .get();
-
-  const items: AuditLogDto[] = snap.docs.map((doc) => {
-    const d = doc.data();
-    return {
-      id: doc.id,
-      actorUid: String(d.actorUid ?? ''),
-      actorEmail: String(d.actorEmail ?? ''),
-      actorRole: String(d.actorRole ?? ''),
-      action: String(d.action ?? ''),
-      targetType: String(d.targetType ?? ''),
-      targetId: String(d.targetId ?? ''),
-      targetLabel: String(d.targetLabel ?? d.targetId ?? ''),
-      status: d.status === 'failure' ? 'failure' : 'success',
-      requestId: String(d.requestId ?? ''),
-      before: (d.before as Record<string, unknown> | null) ?? null,
-      after: (d.after as Record<string, unknown> | null) ?? null,
-      timestamp: isoOrNull(d.timestamp) ?? new Date().toISOString(),
-    };
+  const capped = Math.min(limitCount, 250);
+  const items = await auditLogsCache.getOrLoad(`limit:${capped}`, async () => {
+    const snap = await withTimeout(
+      db.collection('auditLogs').orderBy('timestamp', 'desc').limit(capped).get(),
+      10_000,
+      'auditLogs.list'
+    );
+    return snap.docs.map((doc) => {
+      const d = doc.data();
+      return {
+        id: doc.id,
+        actorUid: String(d.actorUid ?? ''),
+        actorEmail: String(d.actorEmail ?? ''),
+        actorRole: String(d.actorRole ?? ''),
+        action: String(d.action ?? ''),
+        targetType: String(d.targetType ?? ''),
+        targetId: String(d.targetId ?? ''),
+        targetLabel: String(d.targetLabel ?? d.targetId ?? ''),
+        status: d.status === 'failure' ? 'failure' : 'success',
+        requestId: String(d.requestId ?? ''),
+        before: (d.before as Record<string, unknown> | null) ?? null,
+        after: (d.after as Record<string, unknown> | null) ?? null,
+        timestamp: isoOrNull(d.timestamp) ?? new Date().toISOString(),
+      };
+    });
   });
 
   if (actor.role === 'super_admin' || !actor.institutionId) {
@@ -1791,31 +2265,41 @@ export async function getPlatformSecuritySettings(): Promise<PlatformSecuritySet
       updatedBy: null,
     };
   }
-  const { db } = requireAdminServices();
-  const snap = await db.doc('platformConfig/security').get();
-  if (!snap.exists) {
-    return {
-      requireEmailVerifiedForPrivilege: true,
-      allowPublicSignup: false,
-      reauthWindowMinutes: 30,
-      allowedDomains: (process.env.ALLOWED_EMAIL_DOMAINS ?? '')
-        .split(',')
-        .map((s) => s.trim())
-        .filter(Boolean),
-      updatedAt: null,
-      updatedBy: null,
-    };
+  if (cachedSecuritySettings && cachedSecuritySettings.expiresAt > Date.now()) {
+    return cachedSecuritySettings.value;
   }
-  const d = snap.data() as Record<string, unknown>;
-  return {
-    requireEmailVerifiedForPrivilege: d.requireEmailVerifiedForPrivilege !== false,
-    allowPublicSignup: d.allowPublicSignup === true,
-    reauthWindowMinutes:
-      typeof d.reauthWindowMinutes === 'number' ? d.reauthWindowMinutes : 30,
-    allowedDomains: Array.isArray(d.allowedDomains) ? d.allowedDomains.map(String) : [],
-    updatedAt: isoOrNull(d.updatedAt),
-    updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : null,
-  };
+  const { db } = requireAdminServices();
+  const snap = await withTimeout(
+    db.doc('platformConfig/security').get(),
+    6000,
+    'getPlatformSecuritySettings'
+  );
+  const value: PlatformSecuritySettingsDto = !snap.exists
+    ? {
+        requireEmailVerifiedForPrivilege: true,
+        allowPublicSignup: false,
+        reauthWindowMinutes: 30,
+        allowedDomains: (process.env.ALLOWED_EMAIL_DOMAINS ?? '')
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean),
+        updatedAt: null,
+        updatedBy: null,
+      }
+    : (() => {
+        const d = snap.data() as Record<string, unknown>;
+        return {
+          requireEmailVerifiedForPrivilege: d.requireEmailVerifiedForPrivilege !== false,
+          allowPublicSignup: d.allowPublicSignup === true,
+          reauthWindowMinutes:
+            typeof d.reauthWindowMinutes === 'number' ? d.reauthWindowMinutes : 30,
+          allowedDomains: Array.isArray(d.allowedDomains) ? d.allowedDomains.map(String) : [],
+          updatedAt: isoOrNull(d.updatedAt),
+          updatedBy: typeof d.updatedBy === 'string' ? d.updatedBy : null,
+        };
+      })();
+  cachedSecuritySettings = { value, expiresAt: Date.now() + SECURITY_SETTINGS_CACHE_TTL_MS };
+  return value;
 }
 
 export async function updatePlatformSecuritySettings(params: {
@@ -1844,6 +2328,7 @@ export async function updatePlatformSecuritySettings(params: {
   };
 
   await db.doc('platformConfig/security').set(next, { merge: true });
+  cachedSecuritySettings = { value: next, expiresAt: Date.now() + SECURITY_SETTINGS_CACHE_TTL_MS };
 
   await writeAuditLog({
     actorUid: params.actor.uid,
@@ -1884,6 +2369,8 @@ export interface SessionBootstrapResult {
   primaryCenterId: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
+  teamLeadName?: string | null;
   mustChangePassword: boolean;
   authTime: number;
   isProtectedInitialSuperAdmin: boolean;
@@ -1930,6 +2417,8 @@ export async function completeFirstLoginActivation(params: {
     mustChangePassword: false,
     disabled: false,
   });
+  invalidateAuthUserCache(params.actor.uid);
+  invalidateAdminStoreCaches({ users: true, invitations: true, auditLogs: true });
 
   // Mark pending/sent invitations for this email as accepted
   const emailLower = params.actor.email.trim().toLowerCase();
@@ -1986,13 +2475,135 @@ export async function bootstrapUserSessionOnLogin(
   }
 
   const { auth, db } = requireAdminServices();
-  const settings = await getPlatformSecuritySettings();
   const emailLower = actor.email.trim().toLowerCase();
   const emailDomain = emailLower.includes('@') ? emailLower.split('@')[1] : '';
+  const userRef = db.doc(`users/${actor.uid}`);
 
+  // Fast path: read existing user profile without starting a Firestore transaction or querying invitations
+  const existingSnap = await withTimeout(
+    userRef.get(),
+    6000,
+    `bootstrap.userDoc(${actor.uid})`
+  );
+
+  if (existingSnap.exists) {
+    const data = existingSnap.data() as Record<string, unknown>;
+    const status = String(data.status ?? 'active');
+    if (status === 'disabled' || status === 'deleted') {
+      return {
+        uid: actor.uid,
+        email: actor.email,
+        displayName: actor.displayName,
+        emailVerified: actor.emailVerified,
+        role: 'viewer',
+        permissions: [],
+        institutionId: null,
+        centerIds: [],
+        primaryCenterId: null,
+        mustChangePassword: false,
+        authTime: actor.authTime,
+        isProtectedInitialSuperAdmin: false,
+        adminCredentialsConfigured: true,
+        authState: 'access_denied',
+        profileExisted: true,
+        statusMessage: 'Your account is currently disabled or archived.',
+      };
+    }
+    if (status === 'pending_approval') {
+      return {
+        uid: actor.uid,
+        email: actor.email,
+        displayName: actor.displayName,
+        emailVerified: actor.emailVerified,
+        role: 'viewer',
+        permissions: [],
+        institutionId: null,
+        centerIds: [],
+        primaryCenterId: null,
+        mustChangePassword: false,
+        authTime: actor.authTime,
+        isProtectedInitialSuperAdmin: false,
+        adminCredentialsConfigured: true,
+        authState: 'pending_approval',
+        profileExisted: true,
+        statusMessage:
+          'Your account is awaiting administrator approval before accessing CounselIQ.',
+      };
+    }
+
+    const resolvedRole = data.role ? normalizeRole(data.role) : actor.role;
+    const resolvedPerms =
+      resolvedRole === 'super_admin'
+        ? [...ALL_PERMISSIONS]
+        : sanitizePermissions(data.permissions, resolvedRole);
+    const resolvedInst =
+      typeof data.institutionId === 'string' && data.institutionId.trim()
+        ? data.institutionId.trim()
+        : actor.institutionId;
+
+    const existingCenterIds = Array.isArray(data.centerIds)
+      ? data.centerIds.map(String).filter(Boolean)
+      : [];
+    const resolvedCenters =
+      existingCenterIds.length > 0 ? existingCenterIds : [...DEFAULT_CENTER_IDS];
+    const resolvedPrimaryCenter =
+      typeof data.primaryCenterId === 'string' && resolvedCenters.includes(data.primaryCenterId)
+        ? data.primaryCenterId
+        : resolvedCenters[0] ?? null;
+    const mustChange = data.mustChangePassword === true;
+
+    // Only write when profile metadata actually needs backfill/sync (avoid writing on every page reload)
+    const patch: Record<string, unknown> = {};
+    if (Boolean(data.emailVerified) !== actor.emailVerified) {
+      patch.emailVerified = actor.emailVerified;
+    }
+    if (!data.role) patch.role = resolvedRole;
+    if (existingCenterIds.length === 0) {
+      patch.centerIds = resolvedCenters;
+      patch.primaryCenterId = resolvedPrimaryCenter;
+    }
+    if (data.mustChangePassword === undefined) {
+      patch.mustChangePassword = false;
+    }
+    if (Object.keys(patch).length > 0) {
+      patch.updatedAt = new Date().toISOString();
+      await withTimeout(userRef.set(patch, { merge: true }), 6000, 'bootstrap.syncPatch').catch(() => {});
+      invalidateAuthUserCache(actor.uid);
+      invalidateAdminStoreCaches({ users: true });
+    }
+
+    return {
+      uid: actor.uid,
+      email: actor.email,
+      displayName: actor.displayName,
+      emailVerified: actor.emailVerified,
+      role: resolvedRole,
+      permissions: resolvedPerms,
+      institutionId: resolvedInst,
+      centerIds: resolvedCenters,
+      primaryCenterId: resolvedPrimaryCenter,
+      designation: typeof data.designation === 'string' ? data.designation : undefined,
+      phone: typeof data.phone === 'string' ? data.phone : undefined,
+      teamLeadUid: typeof data.teamLeadUid === 'string' ? data.teamLeadUid : null,
+      teamLeadName: typeof data.teamLeadName === 'string' ? data.teamLeadName : null,
+      mustChangePassword: mustChange,
+      authTime: actor.authTime,
+      isProtectedInitialSuperAdmin: data.isProtectedInitialSuperAdmin === true,
+      adminCredentialsConfigured: true,
+      authState: mustChange ? 'password_change_required' : 'authorized',
+      profileExisted: true,
+    };
+  }
+
+  // First-time account check: load policy & invitations
+  const settings = await getPlatformSecuritySettings();
   let pendingInviteDoc: { id: string; data: Record<string, unknown> } | null = null;
   if (emailLower) {
-    const invSnap = await db.collection('invitations').where('email', '==', emailLower).get();
+    const invSnap = await withTimeout(
+      db.collection('invitations').where('email', '==', emailLower).get(),
+      6000,
+      'bootstrap.invitations'
+    );
     const nowMs = Date.now();
     for (const d of invSnap.docs) {
       const data = d.data() as Record<string, unknown>;
@@ -2006,18 +2617,46 @@ export async function bootstrapUserSessionOnLogin(
   }
   const hasPendingInvite = Boolean(pendingInviteDoc);
 
-  const userRef = db.doc(`users/${actor.uid}`);
-  const outcome = await db.runTransaction(async (tx) => {
-    const snap = await tx.get(userRef);
-    const nowIso = new Date().toISOString();
+  const outcome = await withTimeout(
+    db.runTransaction(async (tx) => {
+      const snap = await tx.get(userRef);
+      const nowIso = new Date().toISOString();
 
-    if (snap.exists) {
-      const data = snap.data() as Record<string, unknown>;
-      const status = String(data.status ?? 'active');
-      if (status === 'disabled' || status === 'deleted') {
+      if (snap.exists) {
+        const data = snap.data() as Record<string, unknown>;
+        const resolvedRole = data.role ? normalizeRole(data.role) : actor.role;
+        const existingCenterIds = Array.isArray(data.centerIds)
+          ? data.centerIds.map(String).filter(Boolean)
+          : [];
+        const resolvedCenters =
+          existingCenterIds.length > 0 ? existingCenterIds : [...DEFAULT_CENTER_IDS];
+        return {
+          authState: data.mustChangePassword === true ? ('password_change_required' as const) : ('authorized' as const),
+          profileExisted: true,
+          role: resolvedRole,
+          permissions:
+            resolvedRole === 'super_admin'
+              ? [...ALL_PERMISSIONS]
+              : sanitizePermissions(data.permissions, resolvedRole),
+          institutionId: typeof data.institutionId === 'string' ? data.institutionId : actor.institutionId,
+          centerIds: resolvedCenters,
+          primaryCenterId: resolvedCenters[0] ?? null,
+          mustChangePassword: data.mustChangePassword === true,
+          designation: typeof data.designation === 'string' ? data.designation : undefined,
+          phone: typeof data.phone === 'string' ? data.phone : undefined,
+          isProtected: data.isProtectedInitialSuperAdmin === true,
+        };
+      }
+
+      const allowedDomains = settings.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
+      const domainAllowed =
+        allowedDomains.length === 0 || (Boolean(emailDomain) && allowedDomains.includes(emailDomain));
+
+      const isExistingPrivileged = actor.role === 'super_admin' || actor.role === 'admin';
+      if (!domainAllowed && !hasPendingInvite && !isExistingPrivileged) {
         return {
           authState: 'access_denied' as const,
-          profileExisted: true,
+          profileExisted: false,
           role: 'viewer' as PlatformRole,
           permissions: [] as AdminPermission[],
           institutionId: null as string | null,
@@ -2027,13 +2666,14 @@ export async function bootstrapUserSessionOnLogin(
           designation: undefined as string | undefined,
           phone: undefined as string | undefined,
           isProtected: false,
-          statusMessage: 'Your account is currently disabled or archived.',
+          statusMessage: 'Your email domain is not authorized for this CounselIQ workspace.',
         };
       }
-      if (status === 'pending_approval') {
+
+      if (!settings.allowPublicSignup && !hasPendingInvite && !isExistingPrivileged) {
         return {
-          authState: 'pending_approval' as const,
-          profileExisted: true,
+          authState: 'access_denied' as const,
+          profileExisted: false,
           role: 'viewer' as PlatformRole,
           permissions: [] as AdminPermission[],
           institutionId: null as string | null,
@@ -2044,157 +2684,79 @@ export async function bootstrapUserSessionOnLogin(
           phone: undefined as string | undefined,
           isProtected: false,
           statusMessage:
-            'Your account is awaiting administrator approval before accessing CounselIQ.',
+            'Account creation is restricted to Administrators. Your email has not been provisioned for CounselIQ.',
         };
       }
 
-      const resolvedRole = data.role ? normalizeRole(data.role) : actor.role;
-      const resolvedPerms =
-        resolvedRole === 'super_admin'
-          ? [...ALL_PERMISSIONS]
-          : sanitizePermissions(data.permissions, resolvedRole);
-      const resolvedInst =
-        typeof data.institutionId === 'string' && data.institutionId.trim()
-          ? data.institutionId.trim()
-          : actor.institutionId;
+      const invData = pendingInviteDoc?.data;
+      const initialRole: PlatformRole = isExistingPrivileged
+        ? actor.role
+        : invData?.role
+          ? normalizeRole(invData.role)
+          : 'counselor';
+      const initialPerms = sanitizePermissions(invData?.permissions ?? actor.permissions, initialRole);
+      const initialCenters =
+        Array.isArray(invData?.centerIds) && invData.centerIds.length > 0
+          ? invData.centerIds.map(String)
+          : [...DEFAULT_CENTER_IDS];
+      const initialInstId =
+        typeof invData?.institutionId === 'string' ? invData.institutionId : actor.institutionId ?? null;
 
-      const existingCenterIds = Array.isArray(data.centerIds)
-        ? data.centerIds.map(String).filter(Boolean)
-        : [];
-      const resolvedCenters =
-        existingCenterIds.length > 0 ? existingCenterIds : [...DEFAULT_CENTER_IDS];
-      const resolvedPrimaryCenter =
-        typeof data.primaryCenterId === 'string' && resolvedCenters.includes(data.primaryCenterId)
-          ? data.primaryCenterId
-          : resolvedCenters[0] ?? null;
-      const mustChange = data.mustChangePassword === true;
-
-      const patch: Record<string, unknown> = {
+      tx.set(userRef, {
+        uid: actor.uid,
+        email: emailLower,
+        displayName: String(invData?.name || actor.displayName || emailLower.split('@')[0] || 'Counselor'),
+        photoURL: '',
+        role: initialRole,
+        permissions: initialPerms,
+        institutionId: initialInstId,
+        centerIds: initialCenters,
+        primaryCenterId: initialCenters[0] ?? null,
+        designation: typeof invData?.designation === 'string' ? invData.designation : '',
+        teamLeadUid:
+          initialRole === 'counselor' && typeof invData?.teamLeadUid === 'string'
+            ? invData.teamLeadUid
+            : null,
+        teamLeadName:
+          initialRole === 'counselor' && typeof invData?.teamLeadName === 'string'
+            ? invData.teamLeadName
+            : null,
+        mustChangePassword: false,
+        status: 'active',
         emailVerified: actor.emailVerified,
+        createdAt: nowIso,
         updatedAt: nowIso,
-      };
-      if (!data.role) patch.role = resolvedRole;
-      if (existingCenterIds.length === 0) {
-        patch.centerIds = resolvedCenters;
-        patch.primaryCenterId = resolvedPrimaryCenter;
-      }
-      if (data.mustChangePassword === undefined) {
-        patch.mustChangePassword = false;
-      }
-
-      tx.set(userRef, patch, { merge: true });
-
-      return {
-        authState: mustChange ? ('password_change_required' as const) : ('authorized' as const),
-        profileExisted: true,
-        role: resolvedRole,
-        permissions: resolvedPerms,
-        institutionId: resolvedInst,
-        centerIds: resolvedCenters,
-        primaryCenterId: resolvedPrimaryCenter,
-        mustChangePassword: mustChange,
-        designation: typeof data.designation === 'string' ? data.designation : undefined,
-        phone: typeof data.phone === 'string' ? data.phone : undefined,
-        isProtected: data.isProtectedInitialSuperAdmin === true,
-      };
-    }
-
-    // Unprovisioned account: strictly block public self-registration and unauthorized Google logins
-    const allowedDomains = settings.allowedDomains.map((d) => d.trim().toLowerCase()).filter(Boolean);
-    const domainAllowed =
-      allowedDomains.length === 0 || (Boolean(emailDomain) && allowedDomains.includes(emailDomain));
-
-    const isExistingPrivileged = actor.role === 'super_admin' || actor.role === 'admin';
-    if (!domainAllowed && !hasPendingInvite && !isExistingPrivileged) {
-      return {
-        authState: 'access_denied' as const,
-        profileExisted: false,
-        role: 'viewer' as PlatformRole,
-        permissions: [] as AdminPermission[],
-        institutionId: null as string | null,
-        centerIds: [] as string[],
-        primaryCenterId: null as string | null,
-        mustChangePassword: false,
-        designation: undefined as string | undefined,
-        phone: undefined as string | undefined,
-        isProtected: false,
-        statusMessage: 'Your email domain is not authorized for this CounselIQ workspace.',
-      };
-    }
-
-    if (!settings.allowPublicSignup && !hasPendingInvite && !isExistingPrivileged) {
-      return {
-        authState: 'access_denied' as const,
-        profileExisted: false,
-        role: 'viewer' as PlatformRole,
-        permissions: [] as AdminPermission[],
-        institutionId: null as string | null,
-        centerIds: [] as string[],
-        primaryCenterId: null as string | null,
-        mustChangePassword: false,
-        designation: undefined as string | undefined,
-        phone: undefined as string | undefined,
-        isProtected: false,
-        statusMessage:
-          'Account creation is restricted to Administrators. Your email has not been provisioned for CounselIQ.',
-      };
-    }
-
-    const invData = pendingInviteDoc?.data;
-    const initialRole: PlatformRole = isExistingPrivileged
-      ? actor.role
-      : invData?.role
-        ? normalizeRole(invData.role)
-        : 'counselor';
-    const initialPerms = sanitizePermissions(invData?.permissions ?? actor.permissions, initialRole);
-    const initialCenters =
-      Array.isArray(invData?.centerIds) && invData.centerIds.length > 0
-        ? invData.centerIds.map(String)
-        : [...DEFAULT_CENTER_IDS];
-    const initialInstId =
-      typeof invData?.institutionId === 'string' ? invData.institutionId : actor.institutionId ?? null;
-
-    tx.set(userRef, {
-      uid: actor.uid,
-      email: emailLower,
-      displayName: String(invData?.name || actor.displayName || emailLower.split('@')[0] || 'Counselor'),
-      photoURL: '',
-      role: initialRole,
-      permissions: initialPerms,
-      institutionId: initialInstId,
-      centerIds: initialCenters,
-      primaryCenterId: initialCenters[0] ?? null,
-      designation: typeof invData?.designation === 'string' ? invData.designation : '',
-      mustChangePassword: false,
-      status: 'active',
-      emailVerified: actor.emailVerified,
-      createdAt: nowIso,
-      updatedAt: nowIso,
-      lastLoginAt: FieldValue.serverTimestamp(),
-    });
-
-    if (pendingInviteDoc) {
-      tx.update(db.doc(`invitations/${pendingInviteDoc.id}`), {
-        status: 'accepted',
-        acceptedAt: nowIso,
-        acceptedByUid: actor.uid,
+        lastLoginAt: FieldValue.serverTimestamp(),
       });
-    }
 
-    return {
-      authState: 'authorized' as const,
-      profileExisted: false,
-      role: initialRole,
-      permissions: initialPerms,
-      institutionId: initialInstId,
-      centerIds: initialCenters,
-      primaryCenterId: initialCenters[0] ?? null,
-      mustChangePassword: false,
-      designation: typeof invData?.designation === 'string' ? invData.designation : undefined,
-      phone: undefined as string | undefined,
-      isProtected: false,
-    };
-  });
+      if (pendingInviteDoc) {
+        tx.update(db.doc(`invitations/${pendingInviteDoc.id}`), {
+          status: 'accepted',
+          acceptedAt: nowIso,
+          acceptedByUid: actor.uid,
+        });
+      }
+
+      return {
+        authState: 'authorized' as const,
+        profileExisted: false,
+        role: initialRole,
+        permissions: initialPerms,
+        institutionId: initialInstId,
+        centerIds: initialCenters,
+        primaryCenterId: initialCenters[0] ?? null,
+        mustChangePassword: false,
+        designation: typeof invData?.designation === 'string' ? invData.designation : undefined,
+        phone: undefined as string | undefined,
+        isProtected: false,
+      };
+    }),
+    10_000,
+    `bootstrap.firstLoginTx(${actor.uid})`
+  );
+
+  invalidateAuthUserCache(actor.uid);
+  invalidateAdminStoreCaches({ users: true, invitations: true });
 
   if (outcome.authState === 'authorized' && !outcome.profileExisted) {
     await auth

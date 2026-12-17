@@ -10,6 +10,7 @@ import type {
   TaskPriority,
   TaskRecord,
   TaskStatus,
+  UnifiedFollowupPlan,
 } from '../src/types.js';
 import type { DemoPersonaKey, DemoWorkspacePayload } from '../src/types/demo.js';
 import type { VerifiedDemoSession } from './demoAuth.js';
@@ -86,6 +87,8 @@ const DEMO_COUNSELORS_BASE: DemoWorkspacePayload['counselors'] = [
     role: 'counselor',
     centerIds: ['demo_ctr_bengaluru', 'demo_ctr_pune'],
     designation: 'Admissions Counselor',
+    teamLeadUid: 'demo_u_lead',
+    teamLeadName: 'Neha Kapoor',
     status: 'active',
   },
   {
@@ -95,6 +98,8 @@ const DEMO_COUNSELORS_BASE: DemoWorkspacePayload['counselors'] = [
     role: 'counselor',
     centerIds: ['demo_ctr_lucknow', 'demo_ctr_noida'],
     designation: 'Admissions Counselor',
+    teamLeadUid: null,
+    teamLeadName: null,
     status: 'active',
   },
   {
@@ -526,6 +531,7 @@ interface EphemeralDemoSessionState {
   expiresAt: number;
   addedCenters: CenterRecord[];
   addedLeads: StudentProfile[];
+  leadUpdates: Record<string, Partial<StudentProfile>>;
   addedTasks: TaskRecord[];
   taskUpdates: Record<string, Partial<TaskRecord>>;
   addedNotifications: AppNotification[];
@@ -547,6 +553,7 @@ function getOrCreateOverlay(sid: string, exp: number): EphemeralDemoSessionState
       expiresAt: exp,
       addedCenters: [],
       addedLeads: [],
+      leadUpdates: {},
       addedTasks: [],
       taskUpdates: {},
       addedNotifications: [],
@@ -579,7 +586,10 @@ export function getScopedDemoWorkspace(session: VerifiedDemoSession): DemoWorksp
   const visibleCenters = allCenters.filter((c) => centerIdsSet.has(c.id));
   const actorDemoUid = getPersonaUid(session.personaKey);
 
-  const allLeads = [...DEMO_STUDENTS_BASE, ...overlay.addedLeads];
+  const allLeads = [...DEMO_STUDENTS_BASE, ...overlay.addedLeads].map((st) => ({
+    ...st,
+    ...(overlay.leadUpdates[st.id] ?? {}),
+  }));
   const visibleStudents = allLeads.filter((st) => {
     const cid = st.centerId ?? '';
     if (!centerIdsSet.has(cid)) return false;
@@ -602,6 +612,19 @@ export function getScopedDemoWorkspace(session: VerifiedDemoSession): DemoWorksp
     if (!centerIdsSet.has(t.centerId)) return false;
     if (session.role === 'counselor') {
       return t.assignedToUid === actorDemoUid || t.createdByUid === actorDemoUid;
+    }
+    if (session.role === 'lead') {
+      const myReportUids = new Set(
+        DEMO_COUNSELORS_BASE.filter(
+          (c) => c.role === 'counselor' && c.teamLeadUid === actorDemoUid
+        ).map((c) => c.uid)
+      );
+      return (
+        t.assignedToUid === actorDemoUid ||
+        t.createdByUid === actorDemoUid ||
+        t.teamLeadUid === actorDemoUid ||
+        myReportUids.has(t.assignedToUid)
+      );
     }
     return true;
   });
@@ -694,6 +717,14 @@ export function createDemoLeadInSession(
     centerId: string;
     phone: string;
     leadStatus: 'Hot' | 'Warm' | 'Cold';
+    assignedCounselorUid?: string;
+    parentName?: string;
+    email?: string;
+    preferredLanguage?: string;
+    nextFollowUp?: string;
+    preCallBrief?: string;
+    applicationDeadline?: string;
+    profileCategory?: 'existing' | 'lead';
   }
 ): StudentProfile {
   const workspace = getScopedDemoWorkspace(session);
@@ -703,32 +734,132 @@ export function createDemoLeadInSession(
   }
   const overlay = getOrCreateOverlay(session.sid, session.exp);
   const actorUid = getPersonaUid(session.personaKey);
+  let assignedUid = actorUid;
+  let assignedName = session.persona.displayName;
+  let assignedRole = session.role;
+
+  if (input.assignedCounselorUid?.trim()) {
+    const candidate = DEMO_COUNSELORS_BASE.find((c) => c.uid === input.assignedCounselorUid?.trim());
+    if (candidate) {
+      if (
+        session.role === 'lead' &&
+        candidate.uid !== actorUid &&
+        (candidate.role !== 'counselor' || candidate.teamLeadUid !== actorUid)
+      ) {
+        throw new Error('DEMO_FORBIDDEN: Team Lead can only assign leads to themselves or their reporting team.');
+      }
+      if (session.role === 'counselor' && candidate.uid !== actorUid) {
+        throw new Error('DEMO_FORBIDDEN: Demo Counselor cannot assign leads to another staff member.');
+      }
+      assignedUid = candidate.uid;
+      assignedName = candidate.name;
+      assignedRole = candidate.role;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
   const lead: StudentProfile = {
     id: `DEMO-STU-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-    profileCategory: 'lead',
-    name: `${input.name.trim()} (Demo)`,
-    parentName: 'Demo Guardian',
+    profileCategory: input.profileCategory ?? 'lead',
+    name: input.name.trim().endsWith('(Demo)') ? input.name.trim() : `${input.name.trim()} (Demo)`,
+    parentName: input.parentName?.trim() || 'Demo Guardian',
     phone: input.phone.trim(),
-    email: 'visitor.lead@example.invalid',
+    email: input.email?.trim() || 'visitor.lead@example.invalid',
     preferredCourse: input.preferredCourse.trim(),
     centerId: targetCenter.id,
     campus: targetCenter.name,
-    assignedCounselorUid: actorUid,
-    assignedCounselor: session.persona.displayName,
+    assignedCounselorUid: assignedUid,
+    assignedCounselor: assignedName,
+    assignedToRole: assignedRole,
+    assignedByUid: actorUid,
+    assignedAt: nowIso,
     ownerUid: actorUid,
     leadStatus: input.leadStatus,
-    leadRationale: 'Added during interactive Visitor Demo exploration (ephemeral).',
-    preferredLanguage: 'English',
-    studentSentiment: 'Positive',
-    parentSentiment: 'Neutral',
-    preCallBrief: `Demo lead added under ${targetCenter.name} center.`,
+    leadRationale: '',
+    preferredLanguage: input.preferredLanguage?.trim() || 'English',
+    studentSentiment: 'Neutral',
+    parentSentiment: 'Not Present',
+    preCallBrief: input.preCallBrief?.trim() || '',
     doNotPitch: [],
-    nextFollowUp: 'Tomorrow, 11:00 AM',
+    nextFollowUp: input.nextFollowUp?.trim() || 'Tomorrow, 11:00 AM',
+    ...(input.applicationDeadline?.trim() ? { applicationDeadline: input.applicationDeadline.trim() } : {}),
     atRiskFlag: false,
     atRiskReason: '',
   };
   overlay.addedLeads.push(lead);
   return lead;
+}
+
+export function updateDemoLeadInSession(
+  session: VerifiedDemoSession,
+  leadId: string,
+  patch: Partial<{
+    name: string;
+    parentName: string;
+    phone: string;
+    email: string;
+    preferredCourse: string;
+    centerId: string;
+    assignedCounselorUid: string;
+    leadStatus: 'Hot' | 'Warm' | 'Cold';
+    preferredLanguage: string;
+    nextFollowUp: string;
+    applicationDeadline: string;
+  }>
+): StudentProfile {
+  const workspace = getScopedDemoWorkspace(session);
+  const existing = workspace.students.find((s) => s.id === leadId);
+  if (!existing) {
+    throw new Error('DEMO_FORBIDDEN: Lead is not accessible in this demo session.');
+  }
+  const nextCenterId = patch.centerId ?? existing.centerId ?? workspace.centers[0]?.id ?? 'demo_ctr_pune';
+  const targetCenter = workspace.centers.find((c) => c.id === nextCenterId);
+  if (!targetCenter) {
+    throw new Error('DEMO_FORBIDDEN: Selected center is outside this demo persona’s scope.');
+  }
+  const overlay = getOrCreateOverlay(session.sid, session.exp);
+  const actorUid = getPersonaUid(session.personaKey);
+  const nextPatch: Partial<StudentProfile> = {
+    ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+    ...(patch.parentName !== undefined ? { parentName: patch.parentName.trim() } : {}),
+    ...(patch.phone !== undefined ? { phone: patch.phone.trim() } : {}),
+    ...(patch.email !== undefined ? { email: patch.email.trim() } : {}),
+    ...(patch.preferredCourse !== undefined ? { preferredCourse: patch.preferredCourse.trim() } : {}),
+    centerId: targetCenter.id,
+    campus: targetCenter.name,
+    ...(patch.leadStatus !== undefined ? { leadStatus: patch.leadStatus } : {}),
+    ...(patch.preferredLanguage !== undefined ? { preferredLanguage: patch.preferredLanguage.trim() } : {}),
+    ...(patch.nextFollowUp !== undefined ? { nextFollowUp: patch.nextFollowUp.trim() } : {}),
+    ...(patch.applicationDeadline !== undefined ? { applicationDeadline: patch.applicationDeadline.trim() } : {}),
+  };
+
+  if (patch.assignedCounselorUid?.trim() && patch.assignedCounselorUid.trim() !== existing.assignedCounselorUid) {
+    const candidate = DEMO_COUNSELORS_BASE.find((c) => c.uid === patch.assignedCounselorUid?.trim());
+    if (!candidate) {
+      throw new Error('DEMO_NOT_FOUND: Selected demo staff member was not found.');
+    }
+    if (
+      session.role === 'lead' &&
+      candidate.uid !== actorUid &&
+      (candidate.role !== 'counselor' || candidate.teamLeadUid !== actorUid)
+    ) {
+      throw new Error('DEMO_FORBIDDEN: Team Lead can only assign leads to themselves or their reporting team.');
+    }
+    if (session.role === 'counselor' && candidate.uid !== actorUid) {
+      throw new Error('DEMO_FORBIDDEN: Demo Counselor cannot reassign leads to another staff member.');
+    }
+    nextPatch.assignedCounselorUid = candidate.uid;
+    nextPatch.assignedCounselor = candidate.name;
+    nextPatch.assignedToRole = candidate.role;
+    nextPatch.assignedByUid = actorUid;
+    nextPatch.assignedAt = new Date().toISOString();
+  }
+
+  overlay.leadUpdates[leadId] = {
+    ...(overlay.leadUpdates[leadId] ?? {}),
+    ...nextPatch,
+  };
+  return { ...existing, ...overlay.leadUpdates[leadId] };
 }
 
 export function createDemoTaskInSession(
@@ -758,6 +889,9 @@ export function createDemoTaskInSession(
   if (!assignee) {
     throw new Error('DEMO_NOT_FOUND: Demo assignee not found.');
   }
+  if (session.role === 'lead' && (assignee.role !== 'counselor' || assignee.teamLeadUid !== actorUid)) {
+    throw new Error('DEMO_FORBIDDEN: Team Lead can assign tasks only to counselors reporting to their team.');
+  }
 
   const centerId = input.centerId || lead.centerId || workspace.centers[0]?.id || 'demo_ctr_pune';
   const center = workspace.centers.find((c) => c.id === centerId);
@@ -777,6 +911,7 @@ export function createDemoTaskInSession(
     centerName: center.name,
     assignedToUid: assignee.uid,
     assignedToName: assignee.name,
+    teamLeadUid: assignee.teamLeadUid ?? (session.role === 'lead' ? actorUid : null),
     createdByUid: actorUid,
     createdByName: session.persona.displayName,
     priority: input.priority,
@@ -890,5 +1025,43 @@ export function buildDemoLiveAssist(
     },
     coveredChecklistIds,
     detectedLanguage: combined.includes('hai') || combined.includes('kya') ? 'Hinglish' : 'English',
+  };
+}
+
+export function buildDemoFollowupPlan(
+  session: VerifiedDemoSession,
+  studentId: string
+): UnifiedFollowupPlan {
+  const workspace = getScopedDemoWorkspace(session);
+  const student = workspace.students.find((s) => s.id === studentId);
+  if (!student) {
+    throw new Error('DEMO_FORBIDDEN: Student record is outside this demo persona’s access.');
+  }
+  const studentCalls = workspace.calls
+    .filter((c) => c.studentId === student.id)
+    .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')));
+
+  if (studentCalls.length === 0) {
+    throw new Error('NO_CALL_HISTORY: Not enough call history to generate a brief.');
+  }
+
+  const latest = studentCalls[0];
+  const briefBullets = studentCalls.flatMap((c) => c.summaryBullets).slice(0, 3);
+  const talkingPoints = latest.followupRecommendations.openingTalkingPoints.slice(0, 5);
+  const unresolvedBlockers = studentCalls.flatMap((c) => c.pendingQueries).slice(0, 5);
+  const doNotPitch = Array.from(
+    new Set([
+      ...(student.doNotPitch ?? []),
+      ...studentCalls.flatMap((c) => c.followupRecommendations.avoidMentioning),
+    ])
+  ).slice(0, 5);
+
+  return {
+    thirtySecondBrief:
+      briefBullets.join(' ') || `${student.name} (${student.preferredCourse} · ${student.campus})`,
+    priorityTalkingPoints: talkingPoints,
+    unresolvedBlockers,
+    doNotPitch,
+    recommendedWindow: latest.followupRecommendations.bestTimeToCall || student.nextFollowUp || 'Scheduled follow-up',
   };
 }

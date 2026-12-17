@@ -1,5 +1,5 @@
 import express, { type Request, type Response } from 'express';
-import { requireActivatedAccount, requireAuth } from './auth.js';
+import { isTransientFirestoreError, requireActivatedAccount, requireAuth } from './auth.js';
 import { searchEndpointLimiter, searchQuerySchema } from './security.js';
 import { executeUniversalSearch } from './searchEngine.js';
 
@@ -39,6 +39,13 @@ export function createSearchRouter(): express.Router {
       } catch (err) {
         const message = err instanceof Error ? err.message : 'Unexpected search failure';
         console.error(`[search] requestId=${req.requestId ?? 'n/a'} error=${message}`);
+        if (isTransientFirestoreError(err)) {
+          return res.status(503).json({
+            error: 'Search is temporarily unavailable due to database quota or timeout. Please retry shortly.',
+            code: 'DATABASE_UNAVAILABLE',
+            requestId: req.requestId,
+          });
+        }
         return res.status(500).json({
           error: 'Unable to complete search right now. Please try again.',
           requestId: req.requestId,

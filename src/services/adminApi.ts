@@ -43,16 +43,30 @@ async function requestAdminJson<T>(
   }
 
   const method = options.method ?? 'GET';
-  const send = async (token: string) =>
-    fetch(url, {
-      method,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-      },
-      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-      signal: options.signal,
-    });
+  const send = async (token: string) => {
+    const controller = options.signal ? null : new AbortController();
+    const timer = controller
+      ? window.setTimeout(() => controller.abort(new Error('Request timed out.')), 20_000)
+      : undefined;
+    try {
+      return await fetch(url, {
+        method,
+        headers: {
+          Authorization: `Bearer ${token}`,
+          ...(options.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        },
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+        signal: options.signal ?? controller?.signal,
+      });
+    } catch (err) {
+      if (controller?.signal.aborted) {
+        throw new AdminApiError(504, 'Server request timed out. Please retry shortly.', 'CLIENT_TIMEOUT');
+      }
+      throw err;
+    } finally {
+      if (timer !== undefined) window.clearTimeout(timer);
+    }
+  };
 
   let token = await getBearerToken(false);
   let res = await send(token);
@@ -73,20 +87,42 @@ async function requestAdminJson<T>(
   return payload as T;
 }
 
-export function fetchAuthSession(): Promise<AuthSessionInfo> {
-  return requestAdminJson<AuthSessionInfo>('/api/auth/session');
+function normalizeManagedUser(u: ManagedUser): ManagedUser {
+  return {
+    ...u,
+    permissions: Array.isArray(u.permissions) ? u.permissions : [],
+    centerIds: Array.isArray(u.centerIds) ? u.centerIds : [],
+    centerNames: Array.isArray(u.centerNames) ? u.centerNames : [],
+  };
 }
 
-export function completeAccountActivation(): Promise<{
+export async function fetchAuthSession(): Promise<AuthSessionInfo> {
+  const session = await requestAdminJson<AuthSessionInfo>('/api/auth/session');
+  return {
+    ...session,
+    permissions: Array.isArray(session.permissions) ? session.permissions : [],
+    centerIds: Array.isArray(session.centerIds) ? session.centerIds : [],
+  };
+}
+
+export async function completeAccountActivation(): Promise<{
   activated: boolean;
   session: AuthSessionInfo;
 }> {
-  return requestAdminJson<{
+  const res = await requestAdminJson<{
     activated: boolean;
     session: AuthSessionInfo;
   }>('/api/auth/complete-activation', {
     method: 'POST',
   });
+  return {
+    ...res,
+    session: {
+      ...res.session,
+      permissions: Array.isArray(res.session?.permissions) ? res.session.permissions : [],
+      centerIds: Array.isArray(res.session?.centerIds) ? res.session.centerIds : [],
+    },
+  };
 }
 
 export function acceptInvitation(token: string) {
@@ -106,15 +142,18 @@ export function fetchAdminOverview(): Promise<AdminDashboardOverview> {
 }
 
 export async function fetchManagedUsers(): Promise<ManagedUser[]> {
-  const res = await requestAdminJson<{ users: ManagedUser[] }>('/api/admin/users');
-  return res.users;
+  const res = await requestAdminJson<{ users?: ManagedUser[] }>('/api/admin/users');
+  if (!res || !Array.isArray(res.users)) {
+    throw new AdminApiError(502, 'Unexpected users payload from server.', 'INVALID_PAYLOAD');
+  }
+  return res.users.map(normalizeManagedUser);
 }
 
 export async function fetchManagedUserDetail(uid: string): Promise<ManagedUser> {
   const res = await requestAdminJson<{ user: ManagedUser }>(
     `/api/admin/users/${encodeURIComponent(uid)}`
   );
-  return res.user;
+  return normalizeManagedUser(res.user);
 }
 
 export function createManagedUserOrInvite(params: {
@@ -126,6 +165,7 @@ export function createManagedUserOrInvite(params: {
   primaryCenterId?: string | null;
   designation?: string;
   phone?: string;
+  teamLeadUid?: string | null;
   role: PlatformRole;
   permissions?: AdminPermission[];
   provisionMethod: 'invite' | 'direct';
@@ -153,6 +193,7 @@ export async function updateManagedUser(
     primaryCenterId?: string | null;
     designation?: string;
     phone?: string;
+    teamLeadUid?: string | null;
     role?: PlatformRole;
     status?: 'active' | 'disabled';
   }
@@ -162,6 +203,20 @@ export async function updateManagedUser(
     {
       method: 'PATCH',
       body: patch,
+    }
+  );
+  return res.user;
+}
+
+export async function assignCounselorTeamLead(
+  uid: string,
+  teamLeadUid: string | null
+): Promise<ManagedUser> {
+  const res = await requestAdminJson<{ user: ManagedUser }>(
+    `/api/admin/users/${encodeURIComponent(uid)}/team-lead`,
+    {
+      method: 'PATCH',
+      body: { teamLeadUid },
     }
   );
   return res.user;
@@ -245,8 +300,15 @@ export async function updateAdminUserPermissions(
 }
 
 export async function fetchInstitutions(): Promise<InstitutionRecord[]> {
-  const res = await requestAdminJson<{ institutions: InstitutionRecord[] }>('/api/admin/institutions');
-  return res.institutions;
+  const res = await requestAdminJson<{ institutions?: InstitutionRecord[] }>('/api/admin/institutions');
+  if (!res || !Array.isArray(res.institutions)) {
+    throw new AdminApiError(502, 'Unexpected institutions payload from server.', 'INVALID_PAYLOAD');
+  }
+  return res.institutions.map((inst) => ({
+    ...inst,
+    campuses: Array.isArray(inst.campuses) ? inst.campuses : [],
+    adminUids: Array.isArray(inst.adminUids) ? inst.adminUids : [],
+  }));
 }
 
 export async function createInstitutionRecord(params: {
@@ -285,8 +347,15 @@ export async function updateInstitutionRecord(
 }
 
 export async function fetchInvitations(): Promise<InvitationRecord[]> {
-  const res = await requestAdminJson<{ invitations: InvitationRecord[] }>('/api/admin/invitations');
-  return res.invitations;
+  const res = await requestAdminJson<{ invitations?: InvitationRecord[] }>('/api/admin/invitations');
+  if (!res || !Array.isArray(res.invitations)) {
+    throw new AdminApiError(502, 'Unexpected invitations payload from server.', 'INVALID_PAYLOAD');
+  }
+  return res.invitations.map((inv) => ({
+    ...inv,
+    permissions: Array.isArray(inv.permissions) ? inv.permissions : [],
+    centerIds: Array.isArray(inv.centerIds) ? inv.centerIds : [],
+  }));
 }
 
 export function createInvitationRecord(params: {
@@ -323,10 +392,10 @@ export function revokeInvitationRecord(id: string) {
 }
 
 export async function fetchAuditLogs(limit = 100): Promise<AuditLogEntry[]> {
-  const res = await requestAdminJson<{ logs: AuditLogEntry[] }>(
+  const res = await requestAdminJson<{ logs?: AuditLogEntry[] }>(
     `/api/admin/audit-logs?limit=${encodeURIComponent(String(limit))}`
   );
-  return res.logs;
+  return Array.isArray(res?.logs) ? res.logs : [];
 }
 
 export async function fetchPlatformSecuritySettings(): Promise<PlatformSecuritySettings> {

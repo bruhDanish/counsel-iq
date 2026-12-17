@@ -142,8 +142,8 @@ export function parseCounselDate(raw: string, anchorDate: Date): Date | null {
       anchorParts.year,
       anchorParts.month,
       anchorParts.day,
-      parsedTime?.hours ?? (lower.includes('immediate') ? anchorParts.hours : 18),
-      parsedTime?.minutes ?? (lower.includes('immediate') ? anchorParts.minutes : 0)
+      parsedTime?.hours ?? (lower.includes('immediate') ? 9 : 18),
+      parsedTime?.minutes ?? 0
     );
   }
   if (lower.includes('tomorrow')) {
@@ -293,7 +293,7 @@ export function deriveEligibleNotifications(params: {
           type: isOverdue ? 'overdue' : 'followup',
           title: clampStr(title, 160),
           description: clampStr(`Follow up on ${student.preferredCourse} (${student.campus}) — ${student.nextFollowUp}.`, 500),
-          dueAt: clampStr(parsedFollowUp ? parsedFollowUp.toISOString() : nowIso, 60),
+          dueAt: parsedFollowUp ? clampStr(parsedFollowUp.toISOString(), 60) : '',
           dueLabel: clampStr(parsedFollowUp ? formatIstDueLabel(parsedFollowUp) : student.nextFollowUp, 120),
           bucket,
           createdAt: clampStr(nowIso, 60),
@@ -352,7 +352,7 @@ export function deriveEligibleNotifications(params: {
         type: 'task',
         title: 'AT-RISK ESCALATION PENDING',
         description: clampStr(student.atRiskReason, 500, 'At-risk student requires attention.'),
-        dueAt: clampStr(nowIso, 60),
+        dueAt: '',
         dueLabel: 'Immediate intervention',
         bucket: 'today',
         createdAt: clampStr(nowIso, 60),
@@ -488,7 +488,7 @@ export function deriveEligibleNotifications(params: {
         `Assigned to ${task.assignedToName} (${task.priority} priority)${task.description ? ` — ${task.description}` : ''}`,
         500
       ),
-      dueAt: clampStr(dueParsed ? dueParsed.toISOString() : nowIso, 60),
+      dueAt: dueParsed ? clampStr(dueParsed.toISOString(), 60) : '',
       dueLabel: clampStr(
         dueParsed ? formatIstDueLabel(dueParsed, Boolean(task.dueTime)) : task.dueDate,
         120

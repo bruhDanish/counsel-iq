@@ -43,8 +43,9 @@ interface GlobalSearchProps {
   onNavigateTarget: (target: SearchDeepLinkTarget) => void;
 }
 
-const DEBOUNCE_MS = 280;
+const DEBOUNCE_MS = 380;
 const PAGE_LIMIT = 24;
+const MIN_QUERY_LENGTH = 2;
 
 function CategoryIcon({ category, className }: { category: SearchCategory; className?: string }) {
   switch (category) {
@@ -170,7 +171,7 @@ export default function GlobalSearch({
     const trimmed = query.trim();
     abortRef.current?.abort();
 
-    if (!trimmed) {
+    if (!trimmed || trimmed.length < MIN_QUERY_LENGTH) {
       setLoading(false);
       setErrorMsg(null);
       setResponse(null);
@@ -345,6 +346,14 @@ export default function GlobalSearch({
               </button>
             ))}
           </div>
+        </div>
+      );
+    }
+
+    if (trimmed.length < MIN_QUERY_LENGTH) {
+      return (
+        <div className="px-4 py-6 text-center text-[12px] text-[var(--text-secondary)] font-mono">
+          Type at least {MIN_QUERY_LENGTH} characters to search across authorized records...
         </div>
       );
     }

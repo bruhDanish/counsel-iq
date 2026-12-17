@@ -1,3 +1,5 @@
+import type { PlatformRole } from './types/admin';
+
 export const APPROVED_CAMPUSES = ['Bengaluru', 'Lucknow', 'Noida', 'Pune'] as const;
 export type Campus = string;
 
@@ -156,8 +158,13 @@ export interface StudentProfile {
   campus: Campus;
   assignedCounselorUid?: string;
   assignedCounselor: string;
+  assignedToRole?: PlatformRole;
+  assignedByUid?: string;
+  assignedAt?: string;
   ownerUid?: string;
   leadStatus: LeadTemperature;
+  leadSource?: string;
+  importJobId?: string;
   leadRationale: string;
   preferredLanguage: string;
   studentSentiment: Exclude<SentimentLabel, 'Not Present'>;
@@ -193,6 +200,7 @@ export interface TaskRecord {
   centerName: string;
   assignedToUid: string;
   assignedToName: string;
+  teamLeadUid?: string | null;
   createdByUid: string;
   createdByName: string;
   priority: TaskPriority;
@@ -303,4 +311,123 @@ export interface CounselorProfile {
   role: string;
   campus: Campus;
   avatarBg: string;
+}
+
+export type RecordingSessionStatus =
+  | 'created'
+  | 'uploading'
+  | 'uploaded'
+  | 'transcribing'
+  | 'transcribed'
+  | 'analyzing'
+  | 'completed'
+  | 'failed';
+
+export interface RecordingFileMeta {
+  name: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  hasLocalAudio?: boolean;
+}
+
+export interface RecordingSessionRecord {
+  sessionId: string;
+  studentId: string;
+  studentName?: string;
+  status: RecordingSessionStatus;
+  uploadedFileMeta: RecordingFileMeta | null;
+  speakerHint: string;
+  transcript: string;
+  callerContext: CallerContextInfo | null;
+  analysis: CallAnalysisResult | null;
+  saved: boolean;
+  savedCallId?: string;
+  errorMsg: string | null;
+  statusMessage: string | null;
+  isTranscriptionPaused: boolean;
+  isAnalysisPaused: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BulkImportRowInput {
+  rowNumber: number;
+  clientRowKey: string;
+  studentId?: string;
+  name: string;
+  parentName?: string;
+  phone: string;
+  email?: string;
+  preferredCourse: string;
+  centerQuery: string;
+  assignedCounselorQuery?: string;
+  assignedTeamLeadQuery?: string;
+  preferredLanguage?: string;
+  leadSource?: string;
+  leadStatus?: string;
+  remarks?: string;
+  profileCategory?: 'existing' | 'lead';
+  allowDuplicate?: boolean;
+}
+
+export interface BulkImportValidatedRow {
+  rowNumber: number;
+  clientRowKey: string;
+  status: 'valid' | 'duplicate' | 'invalid';
+  name: string;
+  phone: string;
+  email: string;
+  preferredCourse: string;
+  centerId?: string;
+  centerName?: string;
+  assignedCounselorUid?: string;
+  assignedCounselorName?: string;
+  assignedToRole?: string;
+  assignedTeamLeadUid?: string | null;
+  assignedTeamLeadName?: string | null;
+  preferredLanguage: string;
+  leadSource: string;
+  leadStatus: LeadTemperature;
+  remarks: string;
+  errors: string[];
+  duplicateReason?: string;
+  existingLeadId?: string;
+  allowDuplicate?: boolean;
+}
+
+export interface BulkImportValidateResponse {
+  summary: {
+    totalRows: number;
+    validRows: number;
+    invalidRows: number;
+    duplicateRows: number;
+    readyToImport: number;
+  };
+  rows: BulkImportValidatedRow[];
+}
+
+export interface BulkImportCommitResponse {
+  importJobId: string;
+  durationMs: number;
+  summary: {
+    totalRows: number;
+    importedCount: number;
+    skippedDuplicatesCount: number;
+    failedCount: number;
+  };
+  importedLeads: StudentProfile[];
+  skippedDuplicates: Array<{
+    rowNumber: number;
+    clientRowKey: string;
+    name: string;
+    reason: string;
+    existingLeadId?: string;
+  }>;
+  failedRows: Array<{
+    rowNumber: number;
+    clientRowKey: string;
+    name: string;
+    reason: string;
+  }>;
 }

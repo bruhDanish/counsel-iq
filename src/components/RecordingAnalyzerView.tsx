@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useRef } from 'react';
 import {
   ArrowLeftRight,
   FileAudio,
@@ -6,31 +6,20 @@ import {
   Loader2,
   Pause,
   Play,
+  Plus,
   Sparkles,
+  Trash2,
   Upload,
   Users,
   X,
 } from 'lucide-react';
-import type { CallAnalysisResult, CallerContextInfo, KnowledgeBaseItem, StudentProfile } from '../types';
-import { analyzeCallTranscript, transcribeAudioFile } from '../services/api';
-import { adaptAnalysisForStudent } from '../utils/analysisNameAdapter';
+import type { StudentProfile } from '../types';
+import { useRecordingAnalyzer } from '../contexts/RecordingAnalyzerContext';
 import AnalysisReviewCard from './AnalysisReviewCard';
 
 interface RecordingAnalyzerViewProps {
   students: StudentProfile[];
-  selectedStudentId?: string;
-  onSelectStudent?: (studentId: string) => void;
-  counselorName: string;
-  knowledgeBase: KnowledgeBaseItem[];
   onViewStudentProfile?: (studentId: string) => void;
-  onSaveCallAnalysis: (params: {
-    studentId: string;
-    transcript: string;
-    durationSec: number;
-    source: 'Live Co-Pilot' | 'Uploaded Recording';
-    analysis: CallAnalysisResult;
-    checklistCoveredCount: number;
-  }) => void;
 }
 
 const SAMPLE_HINGLISH_TRANSCRIPT = `Counselor: Good morning Mrs. Chatterjee and Ananya, calling from the Bengaluru M.Tech Cloud Systems admissions team.
@@ -39,280 +28,61 @@ Parent: Aur beta, Whitefield area mein humare relatives rehte hain, toh kya waha
 Counselor: Great questions. Semester-wise payment is available and SBI Scholar loan also covers up to 100% of fees. Regarding GATE scholarship, valid GATE score holders get up to 25% tuition waiver — let me double-check the exact 2026 cutoff percentile with our academic office and email you by tomorrow 12 PM.
 Student: That would be super helpful. Please also share the weekend industry project syllabus and Whitefield shuttle timetable on WhatsApp.`;
 
-function fileToBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      const result = typeof reader.result === 'string' ? reader.result : '';
-      const commaIdx = result.indexOf(',');
-      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
-    };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
-  });
-}
-
-function inferAudioMimeType(file: File): string {
-  const cleanType = file.type.split(';')[0].trim().toLowerCase();
-  if (cleanType) return cleanType;
-  const lowerName = file.name.toLowerCase();
-  if (lowerName.endsWith('.wav')) return 'audio/wav';
-  if (lowerName.endsWith('.m4a') || lowerName.endsWith('.mp4')) return 'audio/mp4';
-  if (lowerName.endsWith('.webm')) return 'audio/webm';
-  if (lowerName.endsWith('.ogg')) return 'audio/ogg';
-  return 'audio/mpeg';
-}
+const STATUS_LABELS: Record<string, string> = {
+  created: 'Ready',
+  uploading: 'Uploading',
+  uploaded: 'Uploaded',
+  transcribing: 'Transcribing',
+  transcribed: 'Transcribed',
+  analyzing: 'Analyzing',
+  completed: 'Completed',
+  failed: 'Attention',
+};
 
 export default function RecordingAnalyzerView({
   students,
-  selectedStudentId: controlledStudentId,
-  onSelectStudent,
-  counselorName,
-  knowledgeBase,
   onViewStudentProfile,
-  onSaveCallAnalysis,
 }: RecordingAnalyzerViewProps) {
-  const [localStudentId, setLocalStudentId] = useState(students[5]?.id ?? students[0]?.id ?? '');
-  const selectedStudentId = controlledStudentId ?? localStudentId;
-  const [speakerHint, setSpeakerHint] = useState('');
-  const [uploadedFileName, setUploadedFileName] = useState<string | null>(null);
-  const [transcript, setTranscript] = useState('');
-  const [callerContext, setCallerContext] = useState<CallerContextInfo | null>(null);
-  const [isTranscribing, setIsTranscribing] = useState(false);
-  const [isTranscriptionPaused, setIsTranscriptionPaused] = useState(false);
-  const [isAnalyzing, setIsAnalyzing] = useState(false);
-  const [isUpdatingForStudent, setIsUpdatingForStudent] = useState(false);
-  const [isAnalysisPaused, setIsAnalysisPaused] = useState(false);
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [analysis, setAnalysis] = useState<CallAnalysisResult | null>(null);
-  const [saved, setSaved] = useState(false);
+  const {
+    sessions,
+    activeSession,
+    hasLocalAudioForActive,
+    createNewSession,
+    selectSession,
+    deleteSession,
+    uploadAndTranscribeFile,
+    resumeTranscription,
+    pauseTranscription,
+    cancelTranscription,
+    setSpeakerHint,
+    setTranscriptText,
+    swapCounselorAndStudent,
+    loadSampleTranscript,
+    startAnalysis,
+    pauseAnalysis,
+    cancelAnalysis,
+    changeLinkedStudent,
+    saveCompletedAnalysis,
+    discardAnalysis,
+  } = useRecordingAnalyzer();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const transcribeAbortRef = useRef<AbortController | null>(null);
-  const transcribeActionRef = useRef<'pause' | 'cancel' | null>(null);
-  const pendingAudioRef = useRef<{ mimeType: string; base64Audio: string; fileName: string } | null>(null);
 
-  const analyzeAbortRef = useRef<AbortController | null>(null);
-  const analyzeActionRef = useRef<'pause' | 'cancel' | null>(null);
+  const selectedStudent =
+    students.find((s) => s.id === activeSession.studentId) ?? students[0];
 
-  const selectedStudent = students.find((s) => s.id === selectedStudentId) ?? students[0];
-
-  const handleSwapCounselorAndStudent = () => {
-    setTranscript((prev) =>
-      prev
-        .split('\n')
-        .map((line) => {
-          if (/^Counselor:/i.test(line)) return line.replace(/^Counselor:/i, 'Student:');
-          if (/^Student:/i.test(line)) return line.replace(/^Student:/i, 'Counselor:');
-          return line;
-        })
-        .join('\n')
-    );
-    setCallerContext((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        speakers: prev.speakers.map((sp) => {
-          if (sp.speakerLabel === 'Counselor') return { ...sp, speakerLabel: 'Student' };
-          if (sp.speakerLabel === 'Student') return { ...sp, speakerLabel: 'Counselor' };
-          return sp;
-        }),
-      };
-    });
-  };
-
-  const runTranscription = async (audioPayload: { mimeType: string; base64Audio: string; fileName: string }) => {
-    transcribeAbortRef.current?.abort();
-    const controller = new AbortController();
-    transcribeAbortRef.current = controller;
-    transcribeActionRef.current = null;
-
-    setErrorMsg(null);
-    setStatusMessage(null);
-    setIsTranscriptionPaused(false);
-    setIsTranscribing(true);
-
-    try {
-      const { transcript: resultText, callerContext: detectedContext } = await transcribeAudioFile(
-        {
-          mimeType: audioPayload.mimeType,
-          base64Audio: audioPayload.base64Audio,
-          studentContext: selectedStudent,
-          counselorName,
-          knowledgeBase,
-          speakerHint: speakerHint.trim() || undefined,
-        },
-        controller.signal
-      );
-      setTranscript(resultText);
-      setCallerContext(detectedContext ?? null);
-      pendingAudioRef.current = null;
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        if (transcribeActionRef.current === 'pause') {
-          setIsTranscriptionPaused(true);
-        } else {
-          pendingAudioRef.current = null;
-          setStatusMessage('Recording transcription cancelled.');
-        }
-        return;
-      }
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to transcribe uploaded recording.');
-    } finally {
-      if (transcribeAbortRef.current === controller) {
-        transcribeAbortRef.current = null;
-      }
-      setIsTranscribing(false);
-    }
-  };
-
-  const handleFileSelected = async (file: File | undefined) => {
-    if (!file) return;
-    if (file.size > 18 * 1024 * 1024) {
-      setErrorMsg('Audio file exceeds 18 MB limit. Please upload a shorter recording clip.');
-      return;
-    }
-
-    setAnalysis(null);
-    setCallerContext(null);
-    setSaved(false);
-    setUploadedFileName(file.name);
-
-    try {
-      const base64Audio = await fileToBase64(file);
-      const mimeType = inferAudioMimeType(file);
-      const payload = { mimeType, base64Audio, fileName: file.name };
-      pendingAudioRef.current = payload;
-      await runTranscription(payload);
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Failed to read uploaded recording.');
-    }
-  };
-
-  const handlePauseTranscription = () => {
-    if (!isTranscribing) return;
-    transcribeActionRef.current = 'pause';
-    transcribeAbortRef.current?.abort();
-  };
-
-  const handleResumeTranscription = () => {
-    if (!pendingAudioRef.current) return;
-    void runTranscription(pendingAudioRef.current);
-  };
-
-  const handleCancelTranscription = () => {
-    transcribeActionRef.current = 'cancel';
-    transcribeAbortRef.current?.abort();
-    pendingAudioRef.current = null;
-    setIsTranscriptionPaused(false);
-    setIsTranscribing(false);
-    setStatusMessage('Recording transcription cancelled.');
-  };
-
-  const runCallAnalysis = async (
-    targetStudent: StudentProfile,
-    previousStudent?: StudentProfile,
-    options?: { keepExistingAnalysis?: boolean }
-  ) => {
-    if (transcript.trim().length < 20) {
-      setErrorMsg('Please upload an audio recording or enter a call transcript before running analysis.');
-      return;
-    }
-
-    analyzeAbortRef.current?.abort();
-    const controller = new AbortController();
-    analyzeAbortRef.current = controller;
-    analyzeActionRef.current = null;
-
-    setErrorMsg(null);
-    setStatusMessage(null);
-    setIsAnalysisPaused(false);
-    if (!options?.keepExistingAnalysis) {
-      setAnalysis(null);
-    }
-    setSaved(false);
-    setIsAnalyzing(true);
-    setIsUpdatingForStudent(Boolean(options?.keepExistingAnalysis));
-
-    try {
-      const res = await analyzeCallTranscript(
-        {
-          transcript,
-          studentContext: targetStudent,
-          previousStudentContext: previousStudent ?? null,
-          counselorName,
-          knowledgeBase,
-          callerContext,
-        },
-        controller.signal
-      );
-      setAnalysis(res);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === 'AbortError') {
-        if (analyzeActionRef.current === 'pause') {
-          setIsAnalysisPaused(true);
-        } else if (!options?.keepExistingAnalysis) {
-          setStatusMessage('Call analysis cancelled.');
-        }
-        return;
-      }
-      setErrorMsg(err instanceof Error ? err.message : 'Call analysis failed.');
-    } finally {
-      if (analyzeAbortRef.current === controller) {
-        analyzeAbortRef.current = null;
-      }
-      setIsAnalyzing(false);
-      setIsUpdatingForStudent(false);
-    }
-  };
-
-  const handleAnalyze = async () => {
-    await runCallAnalysis(selectedStudent);
-  };
-
-  const handleLinkedStudentChange = (nextStudentId: string) => {
-    if (!selectedStudent) return;
-    const prevStudent = selectedStudent;
-    const nextStudent = students.find((s) => s.id === nextStudentId);
-    setLocalStudentId(nextStudentId);
-    onSelectStudent?.(nextStudentId);
-    setSaved(false);
-
-    if (!nextStudent || prevStudent.id === nextStudent.id) return;
-
-    if (analysis && transcript.trim().length >= 20) {
-      setAnalysis((prev) => (prev ? adaptAnalysisForStudent(prev, prevStudent, nextStudent) : prev));
-      void runCallAnalysis(nextStudent, prevStudent, { keepExistingAnalysis: true });
-    }
-  };
-
-  const handlePauseAnalysis = () => {
-    if (!isAnalyzing) return;
-    analyzeActionRef.current = 'pause';
-    analyzeAbortRef.current?.abort();
-  };
-
-  const handleCancelAnalysis = () => {
-    analyzeActionRef.current = 'cancel';
-    analyzeAbortRef.current?.abort();
-    setIsAnalysisPaused(false);
-    setIsAnalyzing(false);
-    setStatusMessage('Call analysis cancelled.');
-  };
-
-  const handleSave = (edited: CallAnalysisResult) => {
-    if (!selectedStudent) return;
-    onSaveCallAnalysis({
-      studentId: selectedStudent.id,
-      transcript,
-      durationSec: 360,
-      source: 'Uploaded Recording',
-      analysis: edited,
-      checklistCoveredCount: 4,
-    });
-    setSaved(true);
-  };
+  const isUploading = activeSession.status === 'uploading';
+  const isTranscribing = activeSession.status === 'transcribing';
+  const isAnalyzing = activeSession.status === 'analyzing';
+  const uploadedFileName = activeSession.uploadedFileMeta?.name ?? null;
+  const transcript = activeSession.transcript;
+  const callerContext = activeSession.callerContext;
+  const analysis = activeSession.analysis;
+  const saved = activeSession.saved;
+  const errorMsg = activeSession.errorMsg;
+  const statusMessage = activeSession.statusMessage;
+  const isTranscriptionPaused = activeSession.isTranscriptionPaused;
+  const isAnalysisPaused = activeSession.isAnalysisPaused;
 
   if (!selectedStudent) {
     return (
@@ -329,6 +99,65 @@ export default function RecordingAnalyzerView({
 
   return (
     <div className="space-y-6">
+      {/* Multi-Session Switcher Bar (persists across module navigation & refresh) */}
+      <div className="ciq-card px-4 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+          <span className="font-mono text-[11px] font-bold uppercase tracking-[0.05em] text-[var(--text-muted)] shrink-0">
+            Sessions ({sessions.length})
+          </span>
+          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+            {sessions.map((sess, idx) => {
+              const isActive = sess.sessionId === activeSession.sessionId;
+              const matchedStu = students.find((s) => s.id === sess.studentId);
+              const label =
+                sess.uploadedFileMeta?.name?.slice(0, 24) ||
+                matchedStu?.name ||
+                `Session ${idx + 1}`;
+              return (
+                <div
+                  key={sess.sessionId}
+                  className={`inline-flex items-center rounded-[8px] border text-[12px] transition-colors max-w-full ${
+                    isActive
+                      ? 'bg-[var(--bg-nav-active)] border-[var(--border-strong)] text-[var(--text-primary)] font-semibold'
+                      : 'bg-[var(--bg-elevated)] border-[var(--border-primary)] text-[var(--text-secondary)] hover:bg-[var(--bg-secondary)]'
+                  }`}
+                >
+                  <button
+                    type="button"
+                    onClick={() => selectSession(sess.sessionId)}
+                    className="px-2.5 py-1.5 flex items-center gap-2 min-w-0 text-left"
+                  >
+                    <span className="truncate max-w-[160px]">{label}</span>
+                    <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[var(--bg-secondary)] border border-[var(--border-primary)] shrink-0">
+                      {STATUS_LABELS[sess.status] ?? sess.status}
+                    </span>
+                  </button>
+                  {sessions.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => deleteSession(sess.sessionId)}
+                      title="Close recording session"
+                      aria-label={`Delete session ${label}`}
+                      className="pr-2 pl-1 py-1.5 text-[var(--text-muted)] hover:text-[var(--status-danger-text)] shrink-0"
+                    >
+                      <Trash2 className="w-3 h-3" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => createNewSession(selectedStudent.id)}
+          className="ciq-btn-secondary !min-h-[32px] !px-3 !text-[12px] shrink-0"
+        >
+          <Plus className="w-3.5 h-3.5 shrink-0" />
+          New Analysis Session
+        </button>
+      </div>
+
       <div className="ciq-card overflow-hidden">
         <div className="px-4 sm:px-6 py-4 border-b border-[var(--border-primary)] flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 sm:gap-4">
           <div className="min-w-0">
@@ -336,7 +165,7 @@ export default function RecordingAnalyzerView({
               Analyze Past Call Recording or Transcript
             </h2>
             <p className="text-[13px] text-[var(--text-secondary)] mt-0.5">
-              Upload legacy MP3, WAV, M4A, or WebM counseling recordings for Gemini Speech-to-Text transcription and structured CRM extraction.
+              Upload legacy MP3, WAV, M4A, or WebM counseling recordings for Gemini Speech-to-Text transcription and structured CRM extraction. Session checkpoints persist across navigation.
             </p>
           </div>
           <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2 min-w-0 w-full lg:w-auto">
@@ -349,7 +178,7 @@ export default function RecordingAnalyzerView({
             <select
               id="rec-student"
               value={selectedStudent.id}
-              onChange={(e) => handleLinkedStudentChange(e.target.value)}
+              onChange={(e) => changeLinkedStudent(e.target.value)}
               className="ciq-select w-full sm:w-auto sm:max-w-[300px] min-w-0"
             >
               {students.some((s) => s.profileCategory === 'lead') && (
@@ -381,14 +210,20 @@ export default function RecordingAnalyzerView({
         <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-[var(--border-primary)]">
           {/* Left: Audio File Dropzone */}
           <div className="lg:col-span-5 p-4 sm:p-6 space-y-4 min-w-0">
-            <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
-              1. Upload Audio Recording
+            <div className="flex items-center justify-between gap-2">
+              <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
+                1. Upload Audio Recording
+              </div>
+              <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                {activeSession.sessionId}
+              </span>
             </div>
             <div
               onDragOver={(e) => e.preventDefault()}
               onDrop={(e) => {
                 e.preventDefault();
-                void handleFileSelected(e.dataTransfer.files[0]);
+                const dropped = e.dataTransfer.files[0];
+                if (dropped) void uploadAndTranscribeFile(dropped, selectedStudent);
               }}
               className="border border-dashed border-[var(--border-input)] rounded-[10px] p-6 text-center bg-[var(--bg-elevated)] hover:bg-[var(--bg-secondary)] transition-colors"
             >
@@ -399,41 +234,43 @@ export default function RecordingAnalyzerView({
                 onChange={(e) => {
                   const chosen = e.target.files?.[0];
                   e.target.value = '';
-                  void handleFileSelected(chosen);
+                  if (chosen) void uploadAndTranscribeFile(chosen, selectedStudent);
                 }}
                 className="hidden"
               />
-              {isTranscribing ? (
+              {isUploading || isTranscribing ? (
                 <div className="space-y-3 py-2">
                   <Loader2 className="w-6 h-6 animate-spin text-[var(--text-primary)] mx-auto" />
-                  <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
-                    Transcribing {uploadedFileName}...
+                  <div className="font-mono text-[13px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
+                    {isUploading ? `Preparing ${uploadedFileName}...` : `Transcribing ${uploadedFileName}...`}
                   </div>
                   <p className="text-[13px] text-[var(--text-secondary)]">
-                    Detecting speakers and converting Hinglish/English speech via Gemini Audio Transcription.
+                    Processing continues in the background even if you switch modules.
                   </p>
-                  <div className="flex items-center justify-center gap-2 pt-1">
-                    <button
-                      type="button"
-                      onClick={handlePauseTranscription}
-                      className="ciq-btn-secondary !min-h-[34px] !px-3"
-                    >
-                      <Pause className="w-3.5 h-3.5" />
-                      Pause
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleCancelTranscription}
-                      className="ciq-btn-secondary !min-h-[34px] !px-3"
-                      style={{
-                        color: 'var(--status-danger-text)',
-                        borderColor: 'var(--status-danger-border)',
-                      }}
-                    >
-                      <X className="w-3.5 h-3.5" />
-                      Cancel
-                    </button>
-                  </div>
+                  {isTranscribing && (
+                    <div className="flex items-center justify-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={pauseTranscription}
+                        className="ciq-btn-secondary !min-h-[34px] !px-3"
+                      >
+                        <Pause className="w-3.5 h-3.5" />
+                        Pause
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelTranscription}
+                        className="ciq-btn-secondary !min-h-[34px] !px-3"
+                        style={{
+                          color: 'var(--status-danger-text)',
+                          borderColor: 'var(--status-danger-border)',
+                        }}
+                      >
+                        <X className="w-3.5 h-3.5" />
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
               ) : isTranscriptionPaused ? (
                 <div className="space-y-3 py-2">
@@ -441,24 +278,36 @@ export default function RecordingAnalyzerView({
                     className="w-6 h-6 mx-auto"
                     style={{ color: 'var(--status-warning-text)' }}
                   />
-                  <div className="font-mono text-[13px] font-bold text-[var(--text-primary)]">
+                  <div className="font-mono text-[13px] font-bold text-[var(--text-primary)] [overflow-wrap:anywhere]">
                     Transcription Paused ({uploadedFileName})
                   </div>
                   <p className="text-[13px] text-[var(--text-secondary)]">
-                    Resume when ready, or cancel to pick a different recording.
+                    {hasLocalAudioForActive
+                      ? 'Cached recording ready. Resume processing to continue.'
+                      : 'Choose the audio file again or paste transcript manually.'}
                   </p>
-                  <div className="flex items-center justify-center gap-2 pt-1">
+                  <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                    {hasLocalAudioForActive && (
+                      <button
+                        type="button"
+                        onClick={() => void resumeTranscription(selectedStudent)}
+                        className="ciq-btn-primary !min-h-[34px] !px-3"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Resume
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={handleResumeTranscription}
-                      className="ciq-btn-primary !min-h-[34px] !px-3"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="ciq-btn-secondary !min-h-[34px] !px-3"
                     >
-                      <Play className="w-3.5 h-3.5" />
-                      Resume
+                      <Upload className="w-3.5 h-3.5" />
+                      Replace File
                     </button>
                     <button
                       type="button"
-                      onClick={handleCancelTranscription}
+                      onClick={cancelTranscription}
                       className="ciq-btn-secondary !min-h-[34px] !px-3"
                       style={{
                         color: 'var(--status-danger-text)',
@@ -474,21 +323,35 @@ export default function RecordingAnalyzerView({
                 <div className="space-y-3">
                   <FileAudio className="w-7 h-7 text-[var(--text-muted)] mx-auto" />
                   <div>
-                    <p className="text-[14px] font-medium text-[var(--text-primary)]">
+                    <p className="text-[14px] font-medium text-[var(--text-primary)] [overflow-wrap:anywhere]">
                       {uploadedFileName ? uploadedFileName : 'Drop call recording here'}
                     </p>
                     <p className="font-mono text-[11px] text-[var(--text-muted)] mt-1">
-                      Supports MP3, WAV, M4A, WebM, OGG up to 18 MB
+                      {uploadedFileName && hasLocalAudioForActive
+                        ? 'Recording preserved in session · Supports MP3, WAV, M4A, WebM, OGG up to 18 MB'
+                        : 'Supports MP3, WAV, M4A, WebM, OGG up to 18 MB'}
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="ciq-btn-secondary"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Choose Audio File
-                  </button>
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="ciq-btn-secondary"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      {uploadedFileName ? 'Upload Another Recording' : 'Choose Audio File'}
+                    </button>
+                    {uploadedFileName && hasLocalAudioForActive && !transcript.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => void resumeTranscription(selectedStudent)}
+                        className="ciq-btn-primary"
+                      >
+                        <Play className="w-3.5 h-3.5" />
+                        Transcribe Recording
+                      </button>
+                    )}
+                  </div>
                 </div>
               )}
             </div>
@@ -502,7 +365,7 @@ export default function RecordingAnalyzerView({
               </label>
               <select
                 id="speaker-hint"
-                value={speakerHint}
+                value={activeSession.speakerHint}
                 onChange={(e) => setSpeakerHint(e.target.value)}
                 className="ciq-select w-full"
               >
@@ -523,14 +386,7 @@ export default function RecordingAnalyzerView({
               <span className="text-[12px] text-[var(--text-secondary)]">No audio file handy?</span>
               <button
                 type="button"
-                onClick={() => {
-                  setTranscript(SAMPLE_HINGLISH_TRANSCRIPT);
-                  setCallerContext(null);
-                  setUploadedFileName('sample_kolkata_mtech_hinglish.wav (Sample)');
-                  setErrorMsg(null);
-                  setAnalysis(null);
-                  setSaved(false);
-                }}
+                onClick={() => loadSampleTranscript(SAMPLE_HINGLISH_TRANSCRIPT)}
                 className="ciq-btn-ghost !min-h-[32px]"
               >
                 <FileText className="w-3.5 h-3.5" />
@@ -552,7 +408,7 @@ export default function RecordingAnalyzerView({
                 {transcript.trim() && (
                   <button
                     type="button"
-                    onClick={handleSwapCounselorAndStudent}
+                    onClick={swapCounselorAndStudent}
                     className="ciq-btn-secondary !min-h-[30px] !px-2.5 !text-[11px]"
                     title="Swap Counselor and Student speaker labels in transcript"
                   >
@@ -605,7 +461,7 @@ export default function RecordingAnalyzerView({
               id="rec-transcript"
               rows={9}
               value={transcript}
-              onChange={(e) => setTranscript(e.target.value)}
+              onChange={(e) => setTranscriptText(e.target.value)}
               placeholder="Upload an audio recording to transcribe automatically, or paste any English / Hinglish counseling transcript here..."
               className="ciq-input w-full !h-auto py-3 leading-relaxed text-[14px]"
             />
@@ -642,7 +498,7 @@ export default function RecordingAnalyzerView({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    onClick={() => void handleAnalyze()}
+                    onClick={() => void startAnalysis(selectedStudent)}
                     className="ciq-btn-primary !min-h-[32px] !px-3"
                   >
                     <Play className="w-3 h-3" />
@@ -650,7 +506,7 @@ export default function RecordingAnalyzerView({
                   </button>
                   <button
                     type="button"
-                    onClick={handleCancelAnalysis}
+                    onClick={cancelAnalysis}
                     className="ciq-btn-secondary !min-h-[32px] !px-3"
                     style={{
                       color: 'var(--status-danger-text)',
@@ -673,7 +529,7 @@ export default function RecordingAnalyzerView({
                   <>
                     <button
                       type="button"
-                      onClick={handlePauseAnalysis}
+                      onClick={pauseAnalysis}
                       className="ciq-btn-secondary flex-1 sm:flex-initial"
                     >
                       <Pause className="w-3.5 h-3.5 shrink-0" />
@@ -681,7 +537,7 @@ export default function RecordingAnalyzerView({
                     </button>
                     <button
                       type="button"
-                      onClick={handleCancelAnalysis}
+                      onClick={cancelAnalysis}
                       className="ciq-btn-secondary flex-1 sm:flex-initial"
                       style={{
                         color: 'var(--status-danger-text)',
@@ -695,7 +551,7 @@ export default function RecordingAnalyzerView({
                 )}
                 <button
                   type="button"
-                  onClick={handleAnalyze}
+                  onClick={() => void startAnalysis(selectedStudent)}
                   disabled={isAnalyzing || isTranscribing || transcript.trim().length < 20}
                   className="ciq-btn-primary w-full sm:w-auto"
                 >
@@ -718,16 +574,13 @@ export default function RecordingAnalyzerView({
           student={selectedStudent}
           students={students}
           transcript={transcript}
-          isUpdatingForStudent={isUpdatingForStudent}
-          onSelectStudentId={handleLinkedStudentChange}
+          isUpdatingForStudent={false}
+          onSelectStudentId={changeLinkedStudent}
           onViewProfile={onViewStudentProfile}
           durationSec={360}
           source="Uploaded Recording"
-          onSave={handleSave}
-          onDiscard={() => {
-            setAnalysis(null);
-            setSaved(false);
-          }}
+          onSave={(edited) => saveCompletedAnalysis(edited, selectedStudent)}
+          onDiscard={discardAnalysis}
           saved={saved}
         />
       )}

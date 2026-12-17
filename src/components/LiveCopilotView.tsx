@@ -192,9 +192,15 @@ export default function LiveCopilotView() {
             Parent: {selectedStudent.parentName} · {selectedStudent.phone}
           </span>
         </div>
-        <p className="text-[14px] text-[var(--text-primary)] leading-relaxed [overflow-wrap:anywhere]">
-          {selectedStudent.preCallBrief}
-        </p>
+        {selectedStudent.preCallBrief.trim() ? (
+          <p className="text-[14px] text-[var(--text-primary)] leading-relaxed [overflow-wrap:anywhere]">
+            {selectedStudent.preCallBrief}
+          </p>
+        ) : (
+          <p className="text-[13px] text-[var(--text-muted)] italic">
+            No previous interaction data available.
+          </p>
+        )}
         {selectedStudent.doNotPitch.length > 0 && (
           <div
             className="px-3 py-2 rounded-[8px] border text-[13px] flex flex-wrap items-center gap-1.5 min-w-0"
